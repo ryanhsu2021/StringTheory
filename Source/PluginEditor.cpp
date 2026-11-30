@@ -566,8 +566,11 @@ void StageView::grab()
     {
         const auto& b = proc.world.balls[(size_t) i];
         auto& f = frame.balls[(size_t) i];
-        // the harmony voice has no ball: it only ever shows as string sweeps
-        f.active = b.active && i < proc.world.voiceCount && ! b.harmony;
+        //  The chord voice has no ball: it is the harmonic floor, not a
+        //  traveller. Drawing one parked at the hub would read as a ball that
+        //  had stalled, so the stage simply leaves it out -- its card says what
+        //  it is and which chord it is sounding.
+        f.active = b.active && i < proc.world.voiceCount && ! b.chordVoice;
         f.mute = b.mute;
         f.solo = b.solo;
         f.x = (float) b.x;
@@ -959,38 +962,41 @@ VoiceCard::VoiceCard (StringTheoryProcessor& p, int voiceIndex)
     chordButton.onClick = [this] { proc.setVoiceFollow (index, chordButton.isOn()); };
     muteButton.onClick  = [this] { proc.setVoiceMute (index, muteButton.isOn()); };
     soloButton.onClick  = [this] { proc.setVoiceSolo (index, soloButton.isOn()); };
-    delButton.onClick   = [this] { if (! harmony && onDelete) onDelete (index); };
+    delButton.onClick   = [this] { if (! chordVoice && onDelete) onDelete (index); };
 
-    // ---- the harmony voice (always voice 1) --------------------------------
-    //  No ball, so there is no probability of a string being missed and no
-    //  chord-follow switch to turn off: it always follows the progression. The
-    //  two controls it gives up make room for a read-out of the chord it is
-    //  sounding right now.
-    harmony = st::StrumWorld::isHarmonyVoice (voiceIndex);
-    if (harmony)
+    // ---- the fixed chord voice (always voice 1) -----------------------------
+    //  It has no ball, so there is no probability of a string being missed and
+    //  no follow switch to turn off: it always walks the progression. What it
+    //  keeps is ROLL -- the rate strip re-labelled, because for this voice the
+    //  division says how often the whole chord is struck, not how fast a ball
+    //  travels. The controls it gives up make room for a read-out of the chord
+    //  it is sounding right now.
+    chordVoice = st::StrumWorld::isChordVoice (voiceIndex);
+    if (chordVoice)
     {
         probStrip.setVisible (false);
+        randButton.setVisible (false);      // a roll is always on the division
         chordButton.setVisible (false);
         delButton.setVisible (false);
 
-        // on the chord voice the same strip means something else: there is no
-        // ball to speed up, the division decides how often the whole chord is
-        // rolled -- so say so, instead of reusing the ball-speed label.
         rateStrip.setCaption ("ROLL");
+
+        // print something on the very first frame, before the timer has run
+        chordShown = proc.world.currentChordText();
     }
 }
 
 void VoiceCard::refresh()
 {
-    if (harmony)
+    const juce::SpinLock::ScopedTryLockType sl (proc.world.lock);
+    if (! sl.isLocked()) return;
+    if (index >= proc.world.voiceCount) return;
+
+    if (chordVoice)
     {
         const auto ch = proc.world.currentChordText();
         if (ch != chordShown) { chordShown = ch; repaint(); }
     }
-
-    const juce::SpinLock::ScopedTryLockType sl (proc.world.lock);
-    if (! sl.isLocked()) return;
-    if (index >= proc.world.voiceCount) return;
 
     const auto& b = proc.world.balls[(size_t) index];
     const int tIdx = juce::jlimit (0, st::timbreCount() - 1, b.timbre);
@@ -1017,7 +1023,9 @@ void VoiceCard::resized()
     // band A -- identity + patch. The patch is the headline of a voice now, so
     // it gets the full remaining width instead of a caption in a global row
     auto a = b.removeFromTop (26);
-    a.removeFromLeft (22);                          // "V1" is painted, not a control
+    //  "V1" is painted, not a control. The chord voice needs room for a second
+    //  word beside it -- a card that never draws a ball has to say what it is.
+    a.removeFromLeft (chordVoice ? 62 : 22);
     a.removeFromLeft (8);
     timbreBox.setBounds (a);
 
@@ -1031,15 +1039,31 @@ void VoiceCard::resized()
     const int w = s.getWidth();
     // the rate cell shares its slot with the R toggle: random-rate arming sits
     // right next to the division it re-rolls
-    auto rateCell = s.removeFromLeft (w * 33 / 100);
-    rateStrip.setBounds (rateCell.removeFromLeft (rateCell.getWidth() - 22));
-    rateCell.removeFromLeft (4);
-    randButton.setBounds (rateCell.removeFromLeft (18));
-    s.removeFromLeft (gap);
-    const auto mid = s.removeFromLeft (w * 33 / 100);
-    if (harmony) chordCell = mid; else      probStrip.setBounds (mid);
-    s.removeFromLeft (gap);
-    volStrip.setBounds (s);
+    if (chordVoice)
+    {
+        //  Three cells: ROLL, level, and what the voice is playing. ROLL takes
+        //  a little less width than RATE does on a ball card -- this strip has
+        //  five stops, not a track to scrub -- which leaves the chord read-out
+        //  enough room for an extended symbol.
+        auto rollCell = s.removeFromLeft (w * 30 / 100);
+        rateStrip.setBounds (rollCell);
+        s.removeFromLeft (gap);
+        volStrip.setBounds (s.removeFromLeft (w * 25 / 100));
+        s.removeFromLeft (gap);
+        chordCell = s;
+    }
+    else
+    {
+        auto rateCell = s.removeFromLeft (w * 33 / 100);
+        rateStrip.setBounds (rateCell.removeFromLeft (rateCell.getWidth() - 22));
+        rateCell.removeFromLeft (4);
+        randButton.setBounds (rateCell.removeFromLeft (18));
+        s.removeFromLeft (gap);
+        const auto mid = s.removeFromLeft (w * 33 / 100);
+        probStrip.setBounds (mid);
+        s.removeFromLeft (gap);
+        volStrip.setBounds (s);
+    }
 
     b.removeFromTop (4);
 
@@ -1050,9 +1074,9 @@ void VoiceCard::resized()
     channelBox.setBounds (c.removeFromLeft (112));
     c.removeFromLeft (8);
 
-    if (harmony)
+    if (chordVoice)
     {
-        // no delete, no chord switch: mute / solo anchor the right edge so the
+        // no delete, no follow switch: mute / solo anchor the right edge so the
         // band does not read as a row that ran out of controls
         soloButton.setBounds (c.removeFromRight (20));
         c.removeFromRight (6);
@@ -1089,27 +1113,48 @@ void VoiceCard::paint (juce::Graphics& g)
     // hairline dividers keep RATE / PROB / VOL from reading as one long row
     {
         g.setColour (stui::hair());
-        const auto firstCell = harmony ? chordCell : probStrip.getBounds();
-        const auto volCell   = volStrip.getBounds();
-        for (const auto* r : { &firstCell, &volCell })
-            g.drawVerticalLine (r->getX() - 6, (float) r->getY() - 1.0f, (float) r->getBottom() - 1.0f);
-    }
-
-    // the harmony voice prints the chord it is sounding where the other cards
-    // carry their probability slider -- it is the one thing this voice *is*
-    if (harmony && ! chordCell.isEmpty())
-    {
-        auto cell = chordCell;
-        auto top = cell.removeFromTop (juce::jmax (10, cell.getHeight() - 16));
-        stui::drawCaps (g, "CHORD", top, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
-        g.setColour (stui::ink());
-        g.setFont (stui::serif (14.0f));
-        g.drawText (chordShown, cell, juce::Justification::centredLeft, false);
+        if (chordVoice)
+        {
+            const auto volCell = volStrip.getBounds();
+            g.drawVerticalLine (volCell.getX() - 6, (float) volCell.getY() - 1.0f,
+                                (float) volCell.getBottom() - 1.0f);
+            g.drawVerticalLine (chordCell.getX() - 6, (float) chordCell.getY() - 1.0f,
+                                (float) chordCell.getBottom() - 1.0f);
+        }
+        else
+        {
+            const auto firstCell = probStrip.getBounds();
+            const auto volCell   = volStrip.getBounds();
+            for (const auto* r : { &firstCell, &volCell })
+                g.drawVerticalLine (r->getX() - 6, (float) r->getY() - 1.0f, (float) r->getBottom() - 1.0f);
+        }
     }
 
     g.setColour (stui::ink().withAlpha (0.85f));
     g.setFont (stui::capsFont (11.0f, 0.08f, true));
-    g.drawText ("V" + juce::String (index + 1), 13, 6, 26, 26, juce::Justification::centredLeft, false);
+    g.drawText ("V" + juce::String (index + 1), 13, 6, 22, 26, juce::Justification::centredLeft, false);
+
+    if (chordVoice)
+    {
+        //  Name the part, not just the voice. V1 is the fixed chord voice --
+        //  the harmonic floor -- and a ball-less card would otherwise read as
+        //  a voice that failed to start.
+        g.setColour (stui::ball (index));
+        g.setFont (stui::capsFont (9.0f, 0.14f, true));
+        g.drawText ("CHORD", 35, 6, 42, 26, juce::Justification::centredLeft, false);
+    }
+
+    // the chord voice prints the chord it is sounding where the other cards
+    // carry their probability slider -- it is the one thing this voice *is*
+    if (chordVoice && ! chordCell.isEmpty())
+    {
+        auto cell = chordCell;
+        auto top = cell.removeFromTop (juce::jmax (10, cell.getHeight() - 16));
+        stui::drawCaps (g, "PLAYING", top, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
+        g.setColour (stui::ink());
+        g.setFont (stui::serif (14.0f));
+        g.drawText (chordShown, cell, juce::Justification::centredLeft, false);
+    }
 }
 
 void VoiceCard::mouseEnter (const juce::MouseEvent&) { hover = true;  repaint(); }
@@ -1172,7 +1217,7 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
     retuneButton.setCompact (false);
 
     // PACE: harmonic rhythm -- how many bars a chord holds before the
-    // progression steps on. HOLD freezes the harmony; the bar clock (and with
+    // progression steps on. HOLD freezes the chord; the bar clock (and with
     // it EVERY) keeps ticking either way.
     paceBox.setItems ({ "HOLD", "1 BAR", "2 BAR", "4 BAR", "8 BAR" }, {}, 1);
 

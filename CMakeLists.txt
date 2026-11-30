@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(StringTheory VERSION 1.0.0 LANGUAGES C CXX)
+project(StringTheory VERSION 1.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,31 @@ target_compile_definitions(StringTheory PUBLIC
 
 if (MSVC)
     target_compile_options(StringTheory PRIVATE /utf-8)
+
+    # ---- icon + version resource -------------------------------------------
+    # JUCE's own path (ICON_BIG -> juceaide -> writeWinIcon) only ever emits
+    # 16/32/48/256 px, all downscaled from a single image. Six concentric
+    # strings cannot survive that: at 16 px they collapse into a grey smear.
+    # The .rc is therefore taken over through JUCE_USER_DEFINED_RC_FILE so the
+    # hand-drawn multi-resolution .ico is embedded verbatim -- 16..256 px,
+    # with its own simplified face for every size below 64 px.
+    set(ST_ICON_ICO "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.ico")
+    if (EXISTS "${ST_ICON_ICO}")
+        set(ST_VER_COMMA
+            "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
+        set(ST_COMPANY "Ryan Hsu")
+        set(ST_PRODUCT "String Theory")
+        set(ST_VERSION "${PROJECT_VERSION}")
+
+        set(ST_ICON_RC "${CMAKE_CURRENT_BINARY_DIR}/StringTheory_icon.rc")
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/StringTheory.rc.in"
+                       "${ST_ICON_RC}" @ONLY)
+
+        target_compile_definitions(StringTheory PRIVATE
+            JUCE_USER_DEFINED_RC_FILE="${ST_ICON_RC}")
+    else()
+        message(WARNING "assets/icon.ico missing - building with JUCE's default icon")
+    endif()
 endif()
 
 target_sources(StringTheory PRIVATE

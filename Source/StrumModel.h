@@ -286,7 +286,7 @@ namespace st
         //  out[0] must be the ROOT. It used to be "whatever chord tone happens
         //  to sit first at or above E2", which for a C chord is the third and
         //  for a Csus2 the fifth -- so the bass voice, which is built from the
-        //  bottom of this array, never played the root at all and the harmony
+        //  bottom of this array, never played the root at all and the voicing
         //  had no floor under it.
         int cur = step.rootPc;              // 0..11
         while (cur < 40) cur += 12;         // lowest root the bass string can hold
@@ -460,11 +460,12 @@ namespace st
     struct BallState
     {
         bool   active  = false;
-        //  A harmony voice is a voice without a ball: it never travels, never
-        //  touches a string and never collides. It rolls the whole current
-        //  chord on the tempo clock instead (see StrumWorld::rollHarmony).
-        //  Voice 1 is always a harmony voice and cannot be removed.
-        bool   harmony = false;
+        //  A chord voice is a voice without a ball: it never travels, never
+        //  touches a string and never collides. It rolls the current chord on
+        //  the tempo clock instead (see rollChord) -- on every chord change,
+        //  then again every ROLL division while the chord is held. Voice 1 is
+        //  always the chord voice: it is the harmonic floor of the instrument.
+        bool   chordVoice = false;
         double x = 0.0, y = 0.0;
         double vx = 0.0, vy = 0.0;
 
@@ -503,7 +504,7 @@ namespace st
         int   midi         = 60;
         int   channel      = 1;
         int   timbre       = 0;     // the voice's own patch
-        int   slot         = 0;     // harmony: chord tone 0..5, so the six tones
+        int   slot         = 0;     // chord tone 0..5, so the six tones
                                     // of one chord never merge into one pad
         float velocity     = 0.7f;
     };
@@ -583,7 +584,7 @@ namespace st
         std::atomic<int>      retuneBars  { 0 };
 
         // harmonic rhythm: how many bars a chord holds before the progression
-        // advances -- 1 / 2 / 4 / 8, or 0 = HOLD (harmony frozen)
+        // advances -- 1 / 2 / 4 / 8, 0 = HOLD (slowest)
         std::atomic<int>      paceBars    { 1 };
 
         // restore an assignment from a saved patch
@@ -633,7 +634,7 @@ namespace st
                 b = BallState();
                 b.active  = i < voiceCount;
                 applyPreset (b, i, bpm.load());
-                if (! b.harmony) spawn (b, i);
+                if (! b.chordVoice) spawn (b, i);
             }
             for (auto& r : ripples) r = Ripple();
             rippleCount = 0;
@@ -657,36 +658,38 @@ namespace st
             lastRetuneBar = -1;
             lastHostBar = -1;
             freeBar = 0;
-            rollAcc = 0.0;
-            rollAngle = -1.5708f;
+            rollBeats = 0.0;
+            lastChordKey = -1;
             wasRunning = false;
         }
 
         //----------------------------------------------------------------------
         //  Factory voicing.
         //
-        //  Voice 1 is the HARMONY voice: no ball, no travelling, it simply rolls
-        //  the current chord on the tempo clock -- the harmonic floor of the
-        //  instrument. Voices 2..4 are the three balls, one per register, with
-        //  rates that interleave instead of stacking:
+        //      V1  CHORD VOICE  --    no ball    the progression, low and wide
+        //      V2  DEEP DRONE   1/1   ball       bass bed (patch is -12)
+        //      V3  PAD          1/4   ball       body
+        //      V4  SHIMMER      1/4   ball       air (patch is +12)
         //
-        //      V1  HARMONY      ENSEMBLE    1/1   --    the chord, low and wide
-        //      V2  DEEP DRONE   1/1   ball        bass bed (patch is -12)
-        //      V3  PAD          1/4   ball        body
-        //      V4  SHIMMER      1/8   ball        air (patch is +12)
+        //  Voice 1 is the fixed chord voice: it strikes the whole chord each
+        //  time the progression moves and once per ROLL division in between,
+        //  so the harmony never depends on where the balls happen to be. It
+        //  has no ball because it has no path -- what it does is walk the
+        //  progression, not cross the strings.
         //
-        //  The harmony rolls once a bar, so it lands exactly when the chord
-        //  changes; the balls then strum across it at three different speeds.
+        //  No two balls share a pace above the bass: 1/2 against 1/1 only
+        //  agrees every other crossing, which is what stops the texture from
+        //  turning into a pulse.
         //----------------------------------------------------------------------
         struct VoicePreset { const char* patch; int rate; int octave; };
 
-        static bool isHarmonyVoice (int i) noexcept { return i == 0; }
+        static bool isChordVoice (int i) noexcept { return i == 0; }
 
         static const VoicePreset& defaultVoice (int i) noexcept
         {
             static const VoicePreset p[kMaxVoices] =
             {
-                { "ENSEMBLE",      0,  0 },   // V1 harmony (no ball)
+                { "ENSEMBLE",      0,  0 },   // V1 chord voice (ROLL = 1/1)
                 { "DEEP DRONE",    0,  0 },   // V2 bass
                 { "PAD",           2,  0 },   // V3 body
                 { "SHIMMER",       2,  0 },   // V4 air (1/4, not 1/8: the top
@@ -706,13 +709,13 @@ namespace st
         static void applyPreset (BallState& b, int i, double bpmNow)
         {
             const auto& v = defaultVoice (i);
-            b.harmony = isHarmonyVoice (i);
+            b.chordVoice = isChordVoice (i);
             b.timbre = timbreIndexOf (v.patch);
             b.rate   = juce::jlimit (0, kNumRates - 1, v.rate);
             b.octave = juce::jlimit (-2, 2, v.octave);
             b.speed  = rateSpeed (b.rate, bpmNow);
             b.channel = 1 + (i % 16);
-            b.follow  = true;               // a harmony voice always follows
+            b.follow  = true;               // the chord voice always follows
             // Density: a voice that sounds on every crossing, four at once, is
             // a wall. Leave gaps by default -- the resting string is what makes
             // the next one read as an event.
@@ -739,8 +742,8 @@ namespace st
         void setVoiceCount (int n)
         {
             const juce::SpinLock::ScopedLockType sl (lock);
-            // voice 1 is the harmony voice and is always there, so the smallest
-            // possible instrument is one chord voice plus one ball
+            //  Voice 1 is the fixed chord voice and is always there, so the
+            //  smallest instrument is one chord voice plus one ball.
             n = juce::jlimit (2, kMaxVoices, n);
             if (n > voiceCount)
             {
@@ -750,12 +753,12 @@ namespace st
                     b = BallState();
                     b.active  = true;
                     applyPreset (b, i, bpm.load());
-                    if (! b.harmony) spawn (b, i);
+                    if (! b.chordVoice) spawn (b, i);
                 }
             }
             for (int i = 0; i < kMaxVoices; ++i)
                 balls[(size_t) i].active = i < n;
-            balls[0].harmony = true;
+            balls[0].chordVoice = true;
             voiceCount = n;
         }
 
@@ -787,8 +790,8 @@ namespace st
             // chord clock ------------------------------------------------------
             //  The harmonic rhythm -- paceBars -- decides how many bars a chord
             //  holds: 1 / 2 / 4 / 8, or 0 = HOLD. The bar clock itself always
-            //  ticks (barIndex drives the EVERY retune) even when the harmony
-            //  is frozen.
+            //  ticks (barIndex drives the EVERY retune) even when the chord
+            //  is held.
             const int pace = juce::jlimit (0, 8, paceBars.load (std::memory_order_relaxed));
 
             if (hostClock)
@@ -848,8 +851,8 @@ namespace st
             const bool running = playing.load (std::memory_order_relaxed) || hostClock;
 
             // the moment the instrument starts, the chord voice must already be
-            // sounding -- waiting a whole bar for the first roll reads as broken
-            if (running && ! wasRunning) rollAcc = 1.0e3;
+            // sounding -- waiting for the next chord change reads as broken
+            if (running && ! wasRunning) lastChordKey = -1;
             wasRunning = running;
 
             // where this block starts on the beat clock: the host's own
@@ -872,9 +875,9 @@ namespace st
                 const double beatEnd = beatNow + sub * useBpm / 60.0;
                 if (running)
                 {
-                    // the chord voice rolls the whole chord on the tempo clock;
-                    // the balls then cross the strings on top of it
-                    rollHarmony (sub, baseSample, numSamples, events, eventCount, useBpm, beatNow);
+                    // the chord voice rolls the whole progression on the
+                    // clock; the balls then cross the strings on top of it
+                    rollChord (sub, baseSample, numSamples, events, eventCount, useBpm, beatNow);
                     stepBalls (sub, baseSample, numSamples, events, eventCount, useBpm, beatNow);
                     flushPending (beatEnd, baseSample, numSamples, events, eventCount);
                 }
@@ -885,8 +888,14 @@ namespace st
                 if (running && ! havePpq) beatPos += sub * useBpm / 60.0;
             }
 
-            // a stopped instrument must not deliver notes it still owes
-            if (! running) pendingCount = 0;
+            // a stopped instrument must not deliver notes it still owes, and
+            // it must not carry a half-finished roll into the next start --
+            // two strikes landing together on the first beat reads as a glitch
+            if (! running)
+            {
+                pendingCount = 0;
+                rollBeats    = 0.0;
+            }
 
             pruneRipples();
             decayFlash (dt);
@@ -894,8 +903,7 @@ namespace st
 
         double currentNow() const { return now; }
 
-        // the chord symbol the harmony voice is sounding right now -- the card
-        // prints it, so the voice never has to be guessed at
+        // the chord the fixed chord voice is sounding right now, for its card
         juce::String currentChordText() const
         {
             const auto& progs = progressions();
@@ -908,11 +916,12 @@ namespace st
         int voicing[kNumStrings] { 40, 45, 50, 55, 59, 64 };
 
         // the note actually heard on a string for a given voice.
-        //  role 0 = low voice, 1 = middle voice, 2 = air voice. Each takes its
+        //  role 0 = low voice, 1 = middle voice, 2 = air voice, each takes its
         //  own slice of the six-note voicing, so four voices do not all sound
         //  the same six pitches in different octaves -- the low voice owns the
         //  bottom of the chord (root and fifth), the middle voice the middle,
         //  the air voice the top where the colour tones live.
+        //  role -1 = no slice at all: the chord voice, which owns all six tones.
         int noteFor (int stringIdx, int octave, bool follow, int role = 1) const noexcept
         {
             const int i = juce::jlimit (0, kNumStrings - 1, stringIdx);
@@ -922,7 +931,7 @@ namespace st
             int slot = juce::jlimit (0, kNumStrings - 1,
                                      stringSlot (stringMap.load (std::memory_order_relaxed), i));
 
-            if (follow)
+            if (follow && role >= 0)
             {
                 //  Fold the six rungs into this voice's slice *evenly*.
                 //  Clamping did not do that: with the low voice limited to
@@ -1229,113 +1238,102 @@ namespace st
         }
 
         //----------------------------------------------------------------------
-        //  The harmony voice: no ball, no collision, no string crossing. Every
-        //  RATE division it rolls the whole current chord from the bottom string
-        //  up -- one strum, six tones, a few tens of milliseconds apart. Because
-        //  the voicing is read at fire time, a roll that lands on a chord change
-        //  already carries the new harmony.
+        //  The chord voice: no ball, no collision, no string crossing.
         //
-        //  Each tone is given its own `slot`, so the pad engine keeps six
-        //  separate layers instead of gliding one note up the chord.
+        //  Two clocks meet here. PACE moves the harmony (how many bars a chord
+        //  is held); ROLL decides how often the hand strikes the chord while it
+        //  is held. That is why ROLL has to exist: with PACE 2 a chord lives
+        //  for two bars, and without a roll division it would be heard exactly
+        //  once in those two bars. ROLL 1/1 strikes it once per bar, ROLL 1/2
+        //  twice, and so on -- the same chord, re-struck, which is what keeps a
+        //  slow harmonic rhythm alive.
+        //
+        //  Every strike is the whole chord, six strings low to high, and the
+        //  next one comes back down: the hand alternates strokes. This is the
+        //  harmonic floor the balls play over -- the progression arrives whether
+        //  or not any ball happens to cross a string.
         //----------------------------------------------------------------------
-        void rollHarmony (double dt, int baseSample, int numSamples,
-                          StrumEvent* events, int& eventCount, double bpmNow,
-                          double beatNow)
+        void rollChord (double dt, int baseSample, int numSamples,
+                        StrumEvent* events, int& eventCount, double bpmNow,
+                        double beatNow)
         {
             auto& b = balls[0];
-            if (! b.active || ! b.harmony) return;
+            if (! b.active || ! b.chordVoice) return;
 
-            // R armed: the roll re-rolls its own division every few beats
-            if (b.randomRate)
+            const int p    = progression.load (std::memory_order_relaxed);
+            const int step = chordStep.load (std::memory_order_relaxed);
+            const int key  = p * 8 + step;
+
+            //  A chord change always strikes, and it re-anchors the roll: the
+            //  repeats then fall on divisions counted from the change, so a
+            //  1/1 roll always lands on the bar line the chord arrived on.
+            bool struck = false;
+            if (key != lastChordKey)
             {
-                b.rateJumpIn -= dt;
-                if (b.rateJumpIn <= 0.0) rollRandomRate (b, bpmNow);
+                lastChordKey = key;
+                rollBeats    = 0.0;
+                struck       = true;
+            }
+            else
+            {
+                //  HOLD keeps the chord forever, so the roll is the only thing
+                //  that would ever strike it again -- it must run here too.
+                rollBeats += dt * juce::jmax (20.0, bpmNow) / 60.0;
+                const double period = rateBeats (b.rate);
+                if (rollBeats >= period)
+                {
+                    rollBeats = std::fmod (rollBeats, period);
+                    struck = true;
+                }
             }
 
-            const double baseInterval = juce::jmax (0.06, rateBeats (b.rate) * 60.0
-                                                                / juce::jmax (20.0, bpmNow));
-            const double interval = baseInterval * rollJitter;
-            const double wait = juce::jlimit (0.0, interval, interval - rollAcc);
-            if (dt < wait) { rollAcc += dt; return; }
+            if (! struck) return;
 
-            // the roll landed `wait` seconds into this step
-            rollAcc = dt - wait;
-            const int at = baseSample + (int) std::round (wait * sampleRate);
+            const bool silent = b.mute || b.gain <= 0.001f
+                                || (anySolo && ! b.solo);
 
-            // Re-draw the drift for the next roll: a hand never repeats its
-            // spacing exactly, and locking to the bar makes every chord change
-            // arrive with the same mechanical sweep on top of it.
-            rollJitter = 0.91 + rand01() * 0.18;
+            // 45 ms between neighbours: enough to be heard as one sweep of the
+            // hand rather than six notes at once, short enough that the chord
+            // still lands inside its division.
+            constexpr double spread = 0.045;
 
-            const float ten = juce::jlimit (0.0f, 1.0f, tension.load (std::memory_order_relaxed));
-            const bool audible = b.gain > 0.001f && ! b.mute && (! anySolo || b.solo);
-            const int octave = juce::jlimit (-2, 2, b.octave);
-
-            // a hand sweeping the strings: the farther the interval, the lazier
-            // the roll, but never longer than a 16th at any sane tempo
-            const double span = juce::jlimit (0.040, 0.130, interval * 0.34);
-            const int spanSamples = juce::jmax (1, (int) (span * sampleRate));
-
-            // Quantise the hand, not the individual strings: the six tones of
-            // one roll keep their sweep, the whole gesture moves to the grid.
-            const double beatAt = beatNow + wait * bpmNow / 60.0;
-            const double shift  = quantiseDelta (beatAt);
-            const double beatsPerSec = bpmNow / 60.0;
-            // VOL is a plain gain: 50 % must be -6 dB, the same on the chord
-            // voice as on a ball voice, or the two cannot be balanced by ear
-            const float amp = 0.54f * (1.30f - 0.62f * ten)
-                              * juce::jlimit (0.0f, 1.0f, b.gain);
-
-            // Alternate the stroke: down, up, down... A real hand does, and one
-            // direction repeated every time is what made each roll sound like
-            // the same block being dropped in again.
-            const bool up = rollUp;
-            rollUp = ! rollUp;
-
-            for (int k = 0; k < kNumStrings; ++k)
+            for (int s = 0; s < kNumStrings; ++s)
             {
-                const int s = up ? k : (kNumStrings - 1 - k);
-                const int pos = up ? k : (kNumStrings - 1 - k);   // position in the stroke
+                const int idx = rollUp ? s : (kNumStrings - 1 - s);
+                const double offSec = (double) s * spread;
+                int off = baseSample + (int) std::round (offSec * sampleRate);
+                off = juce::jlimit (0, juce::jmax (0, numSamples - 1), off);
 
-                // the visual: one strum line at a slowly rotating angle, so the
-                // chord voice leaves a sweep across all six strings. The drawn
-                // string is always swept, even when the tone is left out.
-                pluckWave (s, (double) rollAngle + 0.030 * (double) s, amp, 0);
+                // the sweep crosses the plate as the roll proceeds; it is only
+                // visual (a chord voice has no ball to show), but it keeps the
+                // strings answering at the point the hand would be
+                const double theta = (rollUp ? -1.15 : 1.15)
+                                     + (rollUp ? 1.0 : -1.0) * 0.10 * (double) s;
+                pluckWave (idx, theta, 0.50f - 0.035f * (float) s, 0);
+                b.pulse = 1.0f;
 
-                if (! audible || eventCount >= 128) continue;
-
-                // A hand rarely catches all six strings: skip an inner one now
-                // and then, so the chord arrives as a shape rather than a slab.
-                if (pos > 0 && pos < kNumStrings - 1 && rand01() < 0.22) continue;
+                if (silent || eventCount >= 128) continue;
 
                 StrumEvent e;
-                const int atSample = juce::jlimit (0, juce::jmax (0, numSamples - 1),
-                                                   at + pos * spanSamples / kNumStrings);
-                const double beatTone = beatNow + ((double) (atSample - baseSample)
-                                                   / juce::jmax (1.0, sampleRate)) * beatsPerSec;
-                e.sampleOffset = atSample;
-                e.voice    = 0;
-                e.stringIdx = s;
-                e.midi     = juce::jlimit (0, 127, voicing[s] + 12 * octave);
-                e.channel  = b.channel;
-                e.timbre   = b.timbre;
-                e.slot     = s;
-                // Velocity follows the stroke: the middle of a sweep is where
-                // the hand presses hardest, the ends are featherweight.
-                const float bow = std::sin (juce::MathConstants<float>::pi
-                                            * (float) (pos + 1) / (float) (kNumStrings + 1));
-                e.velocity = juce::jlimit (0.0f, 1.0f,
-                                           (0.46f + 0.38f * bow + 0.08f * (float) rand01())
-                                           * juce::jlimit (0.0f, 1.0f, b.gain));
-                emitAt (e, beatTone + shift, beatNow, atSample, numSamples, events, eventCount);
+                e.sampleOffset = off;
+                e.voice        = 0;
+                e.stringIdx    = idx;
+                //  role -1: no slice of the voicing -- this voice owns all six
+                //  tones. That is the point of it: the balls each take a band,
+                //  the chord voice is the only one that sounds the whole chord.
+                e.midi         = noteFor (idx, b.octave, b.follow, -1);
+                e.channel      = b.channel;
+                e.timbre       = b.timbre;
+                float vel = 0.42f + 0.16f * (float) rand01();
+                vel *= juce::jlimit (0.0f, 1.0f, b.gain);
+                e.velocity     = juce::jlimit (0.20f, 1.0f, vel);
+
+                const double beatAt = beatNow + offSec * (bpmNow / 60.0);
+                emitAt (e, beatAt + quantiseDelta (beatAt), beatNow,
+                        off, numSamples, events, eventCount);
             }
 
-            b.pulse = 1.0f;
-
-            // the hand drifts to a new angle on every roll, so six rolls walk
-            // the sweep right round the plate
-            rollAngle += 1.04f;
-            while (rollAngle > 3.14159265f) rollAngle -= 6.28318531f;
+            rollUp = ! rollUp;
         }
 
         void stepBalls (double dt, int baseSample, int numSamples,
@@ -1348,7 +1346,7 @@ namespace st
             for (int i = 0; i < n; ++i)
             {
                 auto& b = balls[(size_t) i];
-                if (! b.active || b.harmony) continue;
+                if (! b.active || b.chordVoice) continue;
 
                 // R armed: the ball re-rolls its own division every few beats;
                 // the speed line below turns the new rate into motion at once
@@ -1499,7 +1497,7 @@ namespace st
                 {
                     auto& a = balls[(size_t) i];
                     auto& c = balls[(size_t) j];
-                    if (! a.active || ! c.active || a.harmony || c.harmony) continue;
+                    if (! a.active || ! c.active || a.chordVoice || c.chordVoice) continue;
 
                     double dx = c.x - a.x, dy = c.y - a.y;
                     double d = std::sqrt (dx * dx + dy * dy);
@@ -1535,11 +1533,10 @@ namespace st
         double now        = 0.0;
         double chordAge   = 0.0;
 
-        // harmony clock
-        double rollAcc   = 0.0;      // seconds since the last roll
-        float  rollAngle = -1.5708f; // where on the ring the sweep lands
+        // clock
+        double rollBeats = 0.0;      // beats since the chord was last struck
         bool   rollUp    = true;     // the hand alternates up and down strokes
-        double rollJitter = 1.0;     // small drift so rolls never lock to the bar
+        int    lastChordKey = -1;    // progression * 8 + chord step, last struck
         bool   wasRunning = false;   // primes the first roll on PLAY
         int    lastProgression = -1;
         juce::uint32 rngState = 0x9e3779b9u;

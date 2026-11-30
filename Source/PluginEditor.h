@@ -379,9 +379,13 @@ public:
 private:
     StringTheoryProcessor& proc;
     int index = 0;
-    //  voice 1 is the harmony voice: it has no ball, it rolls the chord, and it
-    //  cannot be deleted. Its card trades PROB and CHORD for a live chord read-out.
-    bool harmony = false;
+
+    //  Voice 1 is the fixed chord voice: no ball, it walks the progression and
+    //  cannot be deleted. Its card trades PROB and the follow switch for a live
+    //  read-out of the chord it is sounding, and its RATE strip is labelled
+    //  ROLL because it says how often the chord is struck, not how fast a ball
+    //  travels.
+    bool chordVoice = false;
     juce::Rectangle<int> chordCell;
     juce::String chordShown;
 

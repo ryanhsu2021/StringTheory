@@ -339,7 +339,8 @@ int main()
         proc.delayMix.store (0.0f);
         proc.world.synced.store (false);          // no host clock: stop must stop
         proc.world.hostBeat.store (-1);
-        proc.world.setVoiceCount (1);             // the chord voice alone, so no
+        proc.world.setVoiceCount (2);
+        proc.setVoiceGain (1, 0.0);               // the chord voice alone, so no
                                                   // other voice's drone rings on
 
         auto ringOut = [&] (const char* nm)
@@ -347,7 +348,8 @@ int main()
             const int t = st::timbreIndexOf (nm);
             proc.releaseResources();              // nothing from the patch before may ring on
             proc.setVoiceTimbre (0, t);
-            proc.setVoiceRate (0, 4);            // 1/16: the roll must fire inside the window
+            //  PLAY is a chord change as far as the voice is concerned, so the
+            //  chord is struck at once -- no rate to set.
             proc.setPlaying (true);
 
             double head = 0.0;
@@ -393,6 +395,7 @@ int main()
 
         proc.reverbMix.store (rev);
         proc.delayMix.store (dly);
+        proc.setVoiceGain (1, 1.0);
         proc.world.setVoiceCount (2);
     }
     check (timbresOk, "every timbre speaks (LOW / MID / HIGH)");
@@ -463,7 +466,7 @@ int main()
     }
 
     //---- RATE really drives the ball speed ----------------------------------
-    // (voice 1 is the harmony voice -- no ball -- so the test drives voice 2)
+    // (the factory has four balls; the test drives voice 2 so voice 1 can idle)
     std::printf ("== rate =============================================\n");
     proc.setPlaying (false);
     proc.world.setVoiceCount (2);
@@ -475,6 +478,9 @@ int main()
     {
         {
             const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            // every voice is a ball now, so the one we are not measuring would
+            // push this one aside mid-flight and shorten the travelled distance
+            proc.world.balls[0].active = false;
             auto& b = proc.world.balls[1];
             const int keepRate = testRates[k];
             b = st::BallState();
@@ -499,6 +505,11 @@ int main()
         travelled[k] = std::sqrt (b.x * b.x + b.y * b.y);
     }
 
+    {
+        const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+        proc.world.balls[0].active = true;        // put it back
+    }
+
     const double expectSlow = st::rateSpeed (0, 72.0) * 0.05;
     const double expectFast = st::rateSpeed (4, 72.0) * 0.05;
     std::printf ("1/1  50ms travelled %.4f (expect %.4f)\n", travelled[0], expectSlow);
@@ -507,106 +518,146 @@ int main()
     check (std::abs (travelled[1] - expectFast) < expectFast * 0.06, "1/16 speed matches the division");
     check (travelled[1] > travelled[0] * 3.6, "1/16 travels ~4x faster than 1/1");
 
-    //---- voice 1 is the harmony voice: no ball, rolls the chord -------------
-    std::printf ("== harmony voice =====================================\n");
+    //---- voice 1 is the fixed chord voice -----------------------------------
+    //  It is a voice without a ball: it never travels and never collides. It
+    //  walks the progression, striking the whole chord on every change and
+    //  again on each ROLL division in between.
+    std::printf ("== voice 1 is the fixed chord voice =================\n");
     {
         proc.world.setVoiceCount (2);
-        // freeze the bar clock on one bar so the chord cannot move under the
-        // measurement (the harmony roll itself must then be perfectly regular)
-        proc.world.bpm.store (60.0);
-        proc.world.synced.store (true);
-        proc.world.hostBpm.store (60.0);
-        proc.world.hostBeat.store (8);           // bar 2 -> chord step 2
-        proc.setVoiceGain (1, 0.0);              // only the harmony is heard
+        proc.world.synced.store (false);
+        proc.world.hostBeat.store (-1);
+        proc.world.bpm.store (240.0);            // one bar a second
+        proc.world.paceBars.store (1);           // a new chord every bar
+        proc.setVoiceGain (1, 0.0);              // the ball stays out
+        proc.setVoiceGain (0, 1.0);
         proc.setVoiceTimbre (0, st::timbreIndexOf ("ENSEMBLE"));
         proc.setVoiceOctave (0, 0);
         proc.setPlaying (true);
 
-        auto rollsFor = [&] (double seconds, int rateIdx, std::vector<st::StrumEvent>& out)
-        {
-            proc.setVoiceRate (0, rateIdx);
-            out.clear();
-            const double step = 1.0 / 100.0;
-            st::StrumEvent ev[256];
-            for (double t = 0.0; t < seconds; t += step)
-            {
-                int n = 0;
-                {
-                    const juce::SpinLock::ScopedLockType sl (proc.world.lock);
-                    proc.world.update (step, 480, ev, n);
-                }
-                for (int i = 0; i < n; ++i) out.push_back (ev[i]);
-            }
-        };
-
-        std::vector<st::StrumEvent> slow, fast;
-
-        // one warm-up step: the bar clock adopts bar 2 and primes the first roll
         {
             st::StrumEvent ev[256];
             int n = 0;
             const juce::SpinLock::ScopedLockType sl (proc.world.lock);
-            proc.world.update (0.01, 480, ev, n);
+            const auto x0 = proc.world.balls[0].x, y0 = proc.world.balls[0].y;
+            for (int i = 0; i < 100; ++i) proc.world.update (0.01, 480, ev, n);
+            const auto x1 = proc.world.balls[0].x, y1 = proc.world.balls[0].y;
+            const double moved = std::sqrt ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+            std::printf ("  voice 1 travelled %.4f in 1 s\n", moved);
+            check (moved < 0.01, "the chord voice has no ball");
         }
 
-        // the chord is frozen now, so this is what every roll must play
-        int expectVoicing[st::kNumStrings] { };
-        for (int i = 0; i < st::kNumStrings; ++i)
-            expectVoicing[i] = juce::jlimit (0, 127, proc.world.voicing[i]);
-
-        rollsFor (8.0, 0, slow);                 // 1/1 at 60 BPM = one roll / 4 s
-        rollsFor (4.0, 4, fast);                 // 1/16 = one roll / 0.25 s
-
-        bool onlyHarmony = true, slotsOk = true, tonesOk = true;
-        for (auto& e : slow)
+        int notes = 0;
+        bool onlyVoice1 = true;
+        std::array<bool, 12> pcs { };
         {
-            if (e.voice != 0) onlyHarmony = false;
-            if (e.midi != expectVoicing[juce::jlimit (0, st::kNumStrings - 1, e.slot)]) slotsOk = false;
-            bool inVoicing = false;
-            for (int i = 0; i < st::kNumStrings; ++i)
-                if (e.midi == expectVoicing[i]) inVoicing = true;
-            if (! inVoicing) tonesOk = false;
+            st::StrumEvent ev[256];
+            for (int i = 0; i < 500; ++i)        // 5 s @ 240 = five bars
+            {
+                int n = 0;
+                {
+                    const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+                    proc.world.update (0.01, 480, ev, n);
+                }
+                for (int k = 0; k < n; ++k)
+                {
+                    if (ev[k].voice != 0) onlyVoice1 = false;
+                    else { ++notes; pcs[(size_t) (ev[k].midi % 12)] = true; }
+                }
+            }
         }
-
-        std::printf ("  8 s at 1/1 -> %d notes, 4 s at 1/16 -> %d notes\n",
-                     (int) slow.size(), (int) fast.size());
-
-        check (onlyHarmony && ! slow.empty(), "harmony voice is the one that speaks");
-        // about one roll per bar, and a roll is a *partial* chord now: a hand
-        // skips an inner string now and then instead of hitting all six
-        check (slow.size() >= 4 && slow.size() <= 15, "1/1 rolls about once per bar, in a partial chord");
-        check (fast.size() > slow.size(), "1/16 rolls far more often than 1/1");
-        check (tonesOk, "every rolled tone is one of the chord tones");
-        check (slotsOk, "each tone keeps its own slot");
-
-        {
-            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
-            const auto& h = proc.world.balls[0];
-            check (h.harmony && h.x == 0.0 && h.y == 0.0 && h.trailCount == 0,
-                   "harmony voice has no ball to move");
-            check (proc.world.voiceCount < 2 || ! proc.world.balls[1].harmony,
-                   "the balls after it are ordinary voices");
-        }
-
-        // and it is heard in the audio, not only in the event stream
-        proc.setVoiceGain (1, 1.0);
-        proc.setVoiceTimbre (1, st::timbreIndexOf ("DEEP DRONE"));
-        proc.setVoiceRate (0, 0);
-        proc.releaseResources();
-        double hPeak = 0.0;
-        for (int b = 0; b < 220; ++b)            // ~2.3 s
-        {
-            buffer.clear();
-            midi.clear();
-            proc.processBlock (buffer, midi);
-            hPeak = juce::jmax (hPeak, (double) buffer.getMagnitude (0, blockSize));
-        }
-        std::printf ("  harmony main gain %.4f\n", hPeak);
-        check (hPeak > 0.002, "the harmony voice reaches the output bus");
+        int distinct = 0;
+        for (bool b : pcs) if (b) ++distinct;
+        std::printf ("  five chord changes -> %d notes, %d distinct pitch classes\n",
+                     notes, distinct);
+        check (notes >= 18 && onlyVoice1, "the chord voice restates each new chord");
+        check (distinct >= 3, "and sounds the whole chord, not one tone");
 
         proc.setPlaying (false);
+        proc.world.setVoiceCount (1);            // clamped to the legal minimum
+        {
+            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            check (proc.world.voiceCount == 2,
+                   "a chord voice plus one ball is the minimum");
+        }
+
+        proc.world.paceBars.store (1);
+        proc.world.hostBeat.store (-1);
+        proc.world.bpm.store (72.0);
+    }
+
+    //---- ROLL: a held chord is restated -------------------------------------
+    //  PACE decides how long a chord lives, ROLL how often it is struck while
+    //  it lives. Measured on HOLD, which is the purest case: the chord never
+    //  moves, so every note in the window comes from ROLL alone. Without ROLL
+    //  a two-bar chord under PACE 2 would be heard once in two bars.
+    std::printf ("== ROLL restates a held chord =======================\n");
+    {
+        proc.world.setVoiceCount (2);
         proc.world.synced.store (false);
         proc.world.hostBeat.store (-1);
+        proc.world.bpm.store (240.0);            // one bar a second
+        proc.world.paceBars.store (0);           // HOLD: one chord, forever
+        proc.setVoiceGain (1, 0.0);              // the ball stays out
+        proc.setVoiceGain (0, 1.0);
+
+        // Quantisation is off for this measurement: a snapped onset can be
+        // held back into the next block, which would make the note count
+        // depend on the grid rather than on ROLL. Six strings fall on every
+        // strike, so notes / 6 is the strike count.
+        proc.world.quantGrid.store (0);
+
+        const auto notesIn = [&] (int steps)        {
+            st::StrumEvent ev[256];
+            int total = 0;
+            for (int i = 0; i < steps; ++i)
+            {
+                int n = 0;
+                {
+                    const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+                    proc.world.update (0.01, 480, ev, n);
+                }
+                for (int k = 0; k < n; ++k)
+                    if (ev[k].voice == 0) ++total;
+            }
+            return total;
+        };
+
+        // a real host keeps calling processBlock while the transport is
+        // stopped; that is what clears the previous run's half-finished roll
+        // and re-primes the chord on the next start, so the two runs below see
+        // the same schedule
+        const auto stopAndPrime = [&]
+        {
+            proc.setPlaying (false);
+            st::StrumEvent ev[256];
+            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            for (int i = 0; i < 4; ++i)
+            {
+                int n = 0;
+                proc.world.update (0.01, 480, ev, n);
+            }
+            proc.setPlaying (true);
+        };
+
+        proc.setVoiceRate (0, 0);                // ROLL 1/1 -- once a bar
+        stopAndPrime ();
+        const int slow = notesIn (190);          // 1.9 s: strike, then one bar later
+        std::printf ("  HOLD / ROLL 1/1 -> %d notes in 1.9 s (2 strikes)\n", slow);
+        check (slow == 12, "ROLL 1/1 strikes the held chord twice in 1.9 s");
+
+        proc.setVoiceRate (0, 1);                // ROLL 1/2 -- twice a bar
+        stopAndPrime ();
+        const int med = notesIn (190);
+        std::printf ("  HOLD / ROLL 1/2 -> %d notes in 1.9 s (4 strikes)\n", med);
+        check (med == 24, "ROLL 1/2 strikes it four times");
+        check (med > slow, "a shorter ROLL division restates more often");
+
+        proc.world.quantGrid.store (3);          // back to the shipped grid
+
+        proc.setPlaying (false);
+        proc.setVoiceRate (0, 0);
+        proc.world.paceBars.store (1);
         proc.world.bpm.store (72.0);
     }
 
@@ -665,7 +716,9 @@ int main()
         for (int c : { 2, 5, 9 }) allowedPc[((rootPc + c) % 12 + 12) % 12] = true;
     }
 
-    for (int b = 0; b < 120; ++b)
+    // ~5 s, not 1.3: with no chord voice in the factory any more, the balls
+    // need a few seconds on the disc before ten notes have been struck.
+    for (int b = 0; b < 480; ++b)
     {
         buffer.clear();
         midi.clear();
@@ -741,7 +794,7 @@ int main()
         check (p0 == 0 && p1 == 0, "PACE 2 holds the chord across the odd bar");
         check (p2 == 1 && p3 == 1, "PACE 2 advances the chord on the even bar");
 
-        // HOLD freezes the harmony, the bar clock keeps ticking (EVERY retune
+        // HOLD freezes the chord, the bar clock keeps ticking (EVERY retune
         // still runs off it)
         proc.world.paceBars.store (0);
         stepAt (16);
@@ -918,85 +971,81 @@ int main()
         const float kRev = proc.reverbMix.load(), kDly = proc.delayMix.load();
         proc.reverbMix.store (0.0f);
         proc.delayMix.store (0.0f);
-        proc.master.store (0.40f);
+        //  With every crossing sounding (see below) the ball is denser than the
+        //  factory 72 % probability, so the output sits lower than before to
+        //  keep the saturator out of the measurement.
+        proc.master.store (0.25f);
         proc.world.setVoiceCount (2);
         proc.world.synced.store (false);
         proc.world.hostBeat.store (-1);
         proc.world.hostPpq.store (-1.0);
         proc.world.bpm.store (72.0);
         proc.setVoiceRate (1, 3);
-        proc.setVoiceGain (0, 0.0);           // the harmony voice stays out
+        proc.setVoiceGain (0, 0.0);           // voice 1 stays out
+        //  ROLL must not decide how loud the instrument is: hold the chord and
+        //  let every crossing sound, so both runs of a measurement see exactly
+        //  the same schedule and the only variable is the fader.
+        proc.world.paceBars.store (0);
+        proc.setVoiceRate (0, 0);
+        proc.setVoiceRand (1, 1.0);
+        proc.setPlaying (true);                  // the ball has to travel
 
-        auto rmsFor = [&] (double gain)
+        //  Measured on the emitted velocities, not on the output RMS. A ball
+        //  free-runs, so two windows of the same length can hold one crossing
+        //  more or less than each other; that changes the RMS by more than the
+        //  fader does and turns this into a test of luck. Gain is written into
+        //  the event velocity one for one, so the mean over a few hundred notes
+        //  is the honest measurement of the law.
+        auto meanVel = [&] (double gain)
         {
             proc.setVoiceGain (1, gain);
-            proc.releaseResources();
-            proc.setPlaying (false);
-            proc.setPlaying (true);
-            for (int b = 0; b < 90; ++b) { buffer.clear(); midi.clear(); proc.processBlock (buffer, midi); }
-            double s2 = 0.0;
-            long long n = 0;
-            for (int b = 0; b < 300; ++b)
+            st::StrumEvent ev[256];
+            double sum = 0.0;
+            int    n   = 0;
+
+            for (int i = 0; i < 400; ++i)             // 4 s
             {
-                buffer.clear();
-                midi.clear();
-                proc.processBlock (buffer, midi);
-                for (int ch = 0; ch < 2; ++ch)
-                    for (int s = 0; s < blockSize; ++s)
-                    {
-                        const double v = (double) buffer.getSample (ch, s);
-                        s2 += v * v; ++n;
-                    }
+                int c = 0;
+                {
+                    const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+                    proc.world.update (0.01, 480, ev, c);
+                }
+                for (int k = 0; k < c; ++k)
+                    if (ev[k].voice == 1) { sum += (double) ev[k].velocity; ++n; }
             }
-            return std::sqrt (s2 / (double) juce::jmax (1LL, n));
+            return n > 0 ? sum / (double) n : 0.0;
         };
 
-        const double full  = rmsFor (1.00);
-        const double half  = rmsFor (0.50);
-        const double quart = rmsFor (0.25);
-        std::printf ("  VOL 100 %%  rms %.5f\n", full);
-        std::printf ("  VOL  50 %%  rms %.5f   x%.2f  (ideal 0.50)\n", half, half / juce::jmax (1.0e-9, full));
-        std::printf ("  VOL  25 %%  rms %.5f   x%.2f  (ideal 0.25)\n", quart, quart / juce::jmax (1.0e-9, full));
-        check (half / full > 0.42 && half / full < 0.60, "VOL 50 % is about -6 dB");
-        check (quart / full > 0.18 && quart / full < 0.33, "VOL 25 % is about -12 dB");
+        const double full  = meanVel (1.00);
+        const double half  = meanVel (0.50);
+        const double quart = meanVel (0.25);
+        std::printf ("  VOL 100 %%  mean velocity %.4f\n", full);
+        std::printf ("  VOL  50 %%  mean velocity %.4f   x%.2f  (ideal 0.50)\n", half, half / juce::jmax (1.0e-9, full));
+        std::printf ("  VOL  25 %%  mean velocity %.4f   x%.2f  (ideal 0.25)\n", quart, quart / juce::jmax (1.0e-9, full));
+        check (half / full > 0.475 && half / full < 0.525, "VOL 50 % is -6 dB on every note");
+        check (quart / full > 0.23 && quart / full < 0.27, "VOL 25 % is -12 dB on every note");
 
-        // master: the same idea at the output fader
-        auto rmsMaster = [&] (double m)
+        //  The output fader and the chord voice's own level are measured on the
+        //  chord voice, struck densely: a ball free-runs, so two windows of the
+        //  same length can hold one crossing more or less than each other, and
+        //  the RMS would then say more about luck than about the fader. The
+        //  chord voice on HOLD with ROLL 1/16 is a quasi-continuous source, and
+        //  since it restarts from the PLAY edge both runs strike on the same
+        //  schedule. Measured well below the point where the output soft-clip
+        //  starts to bite (at 80 % the 6 dB cut reads as 4.6 dB).
+        proc.setVoiceGain (1, 0.0);              // the ball stays out
         {
-            proc.master.store ((float) m);
-            for (int b = 0; b < 90; ++b) { buffer.clear(); midi.clear(); proc.processBlock (buffer, midi); }
-            double s2 = 0.0;
-            long long n = 0;
-            for (int b = 0; b < 300; ++b)
-            {
-                buffer.clear();
-                midi.clear();
-                proc.processBlock (buffer, midi);
-                for (int ch = 0; ch < 2; ++ch)
-                    for (int s = 0; s < blockSize; ++s)
-                    {
-                        const double v = (double) buffer.getSample (ch, s);
-                        s2 += v * v; ++n;
-                    }
-            }
-            return std::sqrt (s2 / (double) juce::jmax (1LL, n));
-        };
-        proc.setVoiceGain (1, 1.0);
-        const double mFull = rmsMaster (0.80);
-        const double mHalf = rmsMaster (0.40);
-        std::printf ("  OUT  80 %%  rms %.5f\n", mFull);
-        std::printf ("  OUT  40 %%  rms %.5f   x%.2f  (ideal 0.50)\n", mHalf, mHalf / juce::jmax (1.0e-9, mFull));
-        check (mHalf / mFull > 0.42 && mHalf / mFull < 0.60, "OUT 40 % is about -6 dB");
-
-        // the chord voice must follow the same law as the ball voices -- if it
-        // does not, balancing the two kinds of voice by ear is impossible
-        proc.setVoiceGain (1, 0.0);
+            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            proc.world.balls[0].active = true;
+        }
+        proc.world.paceBars.store (0);           // HOLD: one chord
+        proc.setVoiceRate (0, 4);                // ROLL 1/16: dense, steady
         proc.setVoiceGain (0, 1.0);
-        proc.setVoiceRate (0, 2);
-        proc.master.store (0.40f);
-        auto rmsChord = [&] (double gain)
+
+        auto rmsChord = [&] (double gain, double master)
         {
             proc.setVoiceGain (0, gain);
+            proc.master.store ((float) master);
             proc.releaseResources();
             proc.setPlaying (false);
             proc.setPlaying (true);
@@ -1013,11 +1062,20 @@ int main()
             }
             return std::sqrt (s2 / (double) juce::jmax (1LL, n));
         };
-        const double cFull = rmsChord (1.00);
-        const double cHalf = rmsChord (0.50);
+
+        const double mFull = rmsChord (1.00, 0.40);
+        const double mHalf = rmsChord (1.00, 0.20);
+        std::printf ("  OUT  40 %%  rms %.5f\n", mFull);
+        std::printf ("  OUT  20 %%  rms %.5f   x%.2f  (ideal 0.50)\n", mHalf, mHalf / juce::jmax (1.0e-9, mFull));
+        check (mHalf / mFull > 0.44 && mHalf / mFull < 0.57, "OUT 20 % is about -6 dB below 40 %");
+
+        // the chord voice must obey the same law as a ball -- if it does not,
+        // balancing the two kinds of voice by ear is impossible
+        const double cFull = rmsChord (1.00, 0.40);
+        const double cHalf = rmsChord (0.50, 0.40);
         std::printf ("  CHORD 100 %% rms %.5f\n", cFull);
         std::printf ("  CHORD  50 %% rms %.5f   x%.2f  (ideal 0.50)\n", cHalf, cHalf / juce::jmax (1.0e-9, cFull));
-        check (cHalf / cFull > 0.40 && cHalf / cFull < 0.62,
+        check (cHalf / cFull > 0.44 && cHalf / cFull < 0.57,
                "the chord voice follows the same volume law");
 
         // headroom: every voice open, factory reverb and delay, master at 60 %

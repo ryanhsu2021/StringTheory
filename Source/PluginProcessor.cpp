@@ -349,9 +349,9 @@ void StringTheoryProcessor::addVoice()
 void StringTheoryProcessor::removeVoice (int index)
 {
     const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (world.voiceCount <= 2) return;          // harmony + at least one ball
+    if (world.voiceCount <= 2) return;          // chord voice + at least one ball
     index = juce::jlimit (0, world.voiceCount - 1, index);
-    if (index == 0) return;                     // the harmony voice is fixed
+    if (index == 0) return;                     // the chord voice is fixed
 
     for (int i = index; i < world.voiceCount - 1; ++i)
         world.balls[(size_t) i] = world.balls[(size_t) (i + 1)];
@@ -531,7 +531,10 @@ void StringTheoryProcessor::panicMidi()
 void StringTheoryProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::XmlElement xml ("StringTheory");
-    xml.setAttribute ("version", 1);
+    //  2: voice 1 briefly became an ordinary ball
+    //  3: voice 1 is the fixed chord voice again -- its rate is the ROLL
+    //     division (how often the whole chord is struck), not a ball speed
+    xml.setAttribute ("version", 3);
     xml.setAttribute ("bpm", world.bpm.load());
     xml.setAttribute ("synced", world.synced.load() ? 1 : 0);
     xml.setAttribute ("internal", world.internalSynth.load() ? 1 : 0);
@@ -576,6 +579,8 @@ void StringTheoryProcessor::setStateInformation (const void* data, int sizeInByt
     auto xml = getXmlFromBinary (data, sizeInBytes);
     if (xml == nullptr || ! xml->hasTagName ("StringTheory")) return;
 
+    const int stateVersion = xml->getIntAttribute ("version", 1);
+
     world.bpm.store ((double) xml->getDoubleAttribute ("bpm", 60.0));
     world.synced.store (xml->getIntAttribute ("synced", 0) != 0);
     world.internalSynth.store (xml->getIntAttribute ("internal", 1) != 0);
@@ -588,7 +593,8 @@ void StringTheoryProcessor::setStateInformation (const void* data, int sizeInByt
     world.tension.store ((float) juce::jlimit (0.0, 1.0, xml->getDoubleAttribute ("tension", 0.5)));
     world.paceBars.store (juce::jlimit (0, 8, xml->getIntAttribute ("paceBars", 1)));
 
-    const int voices = juce::jlimit (1, st::kMaxVoices, xml->getIntAttribute ("voices", 4));
+    // the chord voice is always there, so a legal instrument has at least two
+    const int voices = juce::jlimit (2, st::kMaxVoices, xml->getIntAttribute ("voices", 4));
     world.setVoiceCount (voices);
 
     {
@@ -611,6 +617,17 @@ void StringTheoryProcessor::setStateInformation (const void* data, int sizeInByt
             b.rateJumpIn = 0.0;
             b.mute    = v->getIntAttribute ("mute", 0) != 0;
             b.solo    = v->getIntAttribute ("solo", 0) != 0;
+
+            //  A patch saved while voice 1 was an ordinary ball stored a ball
+            //  pace there (usually 1/2). The chord voice uses the same field
+            //  as "how often the chord rolls", so 1/2 would restate the chord
+            //  twice a bar -- too busy for a harmonic floor. Put it back on
+            //  the bar.
+            if (stateVersion < 3 && i == 0)
+            {
+                b.rate  = 0;
+                b.speed = st::rateSpeed (0, world.bpm.load());
+            }
             ++i;
         }
     }
