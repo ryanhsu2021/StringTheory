@@ -1,5 +1,9 @@
 #include "PluginProcessor.h"
-#include "PluginEditor.h"
+#if JUCE_IOS || ST_IOS_UI_PREVIEW
+ #include "PluginEditorIOS.h"
+#else
+ #include "PluginEditor.h"
+#endif
 
 #include <algorithm>
 
@@ -26,6 +30,8 @@ StringTheoryProcessor::StringTheoryProcessor()
                                 .withInput  ("Input",  juce::AudioChannelSet::stereo(), false)
                                 .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    pluginWrapper = this;          // 编辑器基类只认 AudioProcessor*
+
     hostNoteOffs.reserve (1024);
     hostNoteOffSamples.reserve (1024);
     pendingMidi.reserve (512);
@@ -340,126 +346,26 @@ void StringTheoryProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     hostMidi = nullptr;
 }
 
-//==============================================================================
-void StringTheoryProcessor::addVoice()
+void StringTheoryProcessor::voiceTimbreChanged (int voiceIndex)
 {
-    world.setVoiceCount (world.voiceCount + 1);
-}
-
-void StringTheoryProcessor::removeVoice (int index)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (world.voiceCount <= 2) return;          // chord voice + at least one ball
-    index = juce::jlimit (0, world.voiceCount - 1, index);
-    if (index == 0) return;                     // the chord voice is fixed
-
-    for (int i = index; i < world.voiceCount - 1; ++i)
-        world.balls[(size_t) i] = world.balls[(size_t) (i + 1)];
-
-    world.balls[(size_t) (world.voiceCount - 1)] = st::BallState();
-    world.voiceCount--;
-}
-
-void StringTheoryProcessor::setVoiceRate (int i, int r)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-    {
-        auto& b = world.balls[(size_t) i];
-        b.rate  = juce::jlimit (0, st::kNumRates - 1, r);
-        b.speed = st::rateSpeed (b.rate, world.bpm.load());
-    }
-}
-
-void StringTheoryProcessor::setVoiceRandomRate (int i, bool on)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-    {
-        auto& b = world.balls[(size_t) i];
-        b.randomRate = on;
-        // arming counts as "lurch now": the first jump happens at once, the
-        // ones after it land a random couple of beats apart
-        b.rateJumpIn = 0.0;
-    }
-}
-
-void StringTheoryProcessor::setVoiceRand (int i, double v)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].rand = juce::jlimit (0.0, 1.0, v);
-}
-
-void StringTheoryProcessor::setVoiceGain (int i, double g)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].gain = (float) juce::jlimit (0.0, 1.0, g);
-}
-
-void StringTheoryProcessor::setVoiceTimbre (int i, int t)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-    {
-        world.balls[(size_t) i].timbre = juce::jlimit (0, st::timbreCount() - 1, t);
-        // the old patch would ring on behind the new one for bars -- let it go
-        synth.releaseOwned (i);
-    }
-}
-
-void StringTheoryProcessor::setVoiceOctave (int i, int o)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].octave = juce::jlimit (-2, 2, o);
-}
-
-void StringTheoryProcessor::setVoiceChannel (int i, int ch)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].channel = juce::jlimit (1, 16, ch);
-}
-
-void StringTheoryProcessor::setVoiceFollow (int i, bool f)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].follow = f;
-}
-
-void StringTheoryProcessor::setVoiceMute (int i, bool m)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].mute = m;
-}
-
-void StringTheoryProcessor::setVoiceSolo (int i, bool s)
-{
-    const juce::SpinLock::ScopedLockType sl (world.lock);
-    if (juce::isPositiveAndBelow (i, world.voiceCount))
-        world.balls[(size_t) i].solo = s;
+    //  the old patch would ring on behind the new one for bars -- let it go
+    synth.releaseOwned (voiceIndex);
 }
 
 //==============================================================================
-juce::StringArray StringTheoryProcessor::midiPorts() const
+void StringTheoryProcessor::enumerateMidiPorts (juce::StringArray& names,
+                                                juce::StringArray& ids) const
 {
-    juce::StringArray names;
     for (auto& d : juce::MidiOutput::getAvailableDevices())
+    {
+        if (d.identifier == "OFF" || d.identifier == "HOST") continue;
         names.add (d.name);
-    return names;
+        ids.add (d.identifier);
+    }
 }
 
-void StringTheoryProcessor::setMidiRoute (const juce::String& routeId)
+void StringTheoryProcessor::midiRouteChanged (const juce::String& routeId)
 {
-    if (midiRoute == routeId) return;
-
-    panicMidi();
-    midiRoute = routeId;
-
     if (midiOutput != nullptr)
     {
         midiOutput->stopBackgroundThread();
@@ -645,7 +551,11 @@ void StringTheoryProcessor::setStateInformation (const void* data, int sizeInByt
 //==============================================================================
 juce::AudioProcessorEditor* StringTheoryProcessor::createEditor()
 {
+   #if JUCE_IOS || ST_IOS_UI_PREVIEW
+    return new StringTheoryEditorIOS (*this);
+   #else
     return new StringTheoryEditor (*this);
+   #endif
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

@@ -1,11 +1,19 @@
 #pragma once
 
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+
+//  桌面编辑器（键盘操作、弹出菜单、可缩放）只在有指针的平台上存在；
+//  触屏平台使用 PluginEditorIOS。
+#ifndef ST_HAS_DESKTOP_EDITOR
+ #define ST_HAS_DESKTOP_EDITOR (! JUCE_IOS)
+#endif
+
 #include <array>
 #include <cmath>
 #include <functional>
 
-#include "PluginProcessor.h"
+#include "StringTheoryModel.h"
 
 //==============================================================================
 //  Visual direction -- "scientific plate", flat edition
@@ -64,36 +72,99 @@ namespace stui
     inline void   setUiScale (float s) { uiScaleRef() = juce::jmax (0.5f, s); }
     inline float  uiScale()          { return uiScaleRef(); }
 
+    //----------------------------------------------------------------------
+    //  Reading size for touch.
+    //
+    //  This UI was drawn for a pointer at 40 cm: 8-9.5 pt captions are sharp
+    //  on a monitor and unreadable on a tablet held at arm's length. Rather
+    //  than fork every number, one multiplier is applied to the small type in
+    //  the iPad build. It fades out by 18 pt, so the wordmark and the chord
+    //  symbol keep the proportions they were designed with -- only the labels
+    //  a thumb has to read grow.
+    //----------------------------------------------------------------------
+    inline float& touchScaleRef()       { static float s = 1.0f; return s; }
+    inline void   setTouchScale (float s) { touchScaleRef() = juce::jlimit (1.0f, 1.6f, s); }
+    inline float  touchScale()          { return touchScaleRef(); }
+
+    //  iPad 的阅读距离补偿（scale 1.3）同时也是触摸态标记：字号放大时，
+    //  控件也按手指来画（大球、圆角、不缩的触控目标）。
+    inline bool  isTouch()              { return touchScale() > 1.0f; }
+
+    inline float touchAdjusted (float size)
+    {
+        const float ts = touchScale();
+        if (ts <= 1.0f) return size;
+        const float w = juce::jlimit (0.0f, 1.0f, (18.0f - size) / 6.0f);
+        return size * (1.0f + (ts - 1.0f) * w);
+    }
+
+    //  A caption line has to grow with its type, or the taller glyphs sit on
+    //  the track. Everything that reserves space for text goes through this.
+    inline int touchGap (float logical)
+    {
+        return juce::jmax (1, (int) std::round (logical * juce::jmax (1.0f, touchScale() * 0.72f + 0.28f)));
+    }
+
     inline float snapFontSize (float logicalSize, float scale)
     {
         if (scale <= 0.0f || logicalSize <= 0.0f)
             return logicalSize;
 
-        const float physical = logicalSize * scale;
+        const float physical = touchAdjusted (logicalSize) * scale;
         return juce::jmax (1.0f, std::round (physical) / scale);
     }
 
+    //  A caption designed at 9 pt for a monitor is still 9 pt on a tablet
+    //  unless the layout asks for more. touchAdjusted() alone takes 9 -> 11.7,
+    //  which is legible but still reads as "small print" at arm's length.
+    //  This second, tablet-only step lifts the original design size first;
+    //  desktop is untouched because touchScale() is 1 there.
+    inline float touchTextSize (float size)
+    {
+        return (touchScale() > 1.0f && size < 18.0f) ? size * 1.18f : size;
+    }
+
+    //  Family names are a platform detail; the letter shapes are the design.
+    //  Georgia / Segoe UI / Consolas may not exist on a Linux device, and JUCE
+    //  draws nothing at all when the family is missing -- so
+    //  each platform names its closest equivalent here, and nothing else in the
+    //  interface has to know which platform it is running on.
+    #define ST_FONT_SANS  "Segoe UI"
+    #define ST_FONT_SERIF "Georgia"
+    #define ST_FONT_MONO  "Consolas"
+
     inline juce::Font sans (float h, bool bold = false)
     {
-        return juce::Font (juce::FontOptions ("Segoe UI", snapFontSize (h, uiScale()),
+        return juce::Font (juce::FontOptions (juce::String (ST_FONT_SANS), snapFontSize (touchTextSize (h), uiScale()),
                                               bold ? juce::Font::bold : juce::Font::plain));
     }
 
     inline juce::Font serif (float h, bool bold = false)
     {
-        return juce::Font (juce::FontOptions ("Georgia", snapFontSize (h, uiScale()),
+        return juce::Font (juce::FontOptions (juce::String (ST_FONT_SERIF), snapFontSize (touchTextSize (h), uiScale()),
                                               bold ? juce::Font::bold : juce::Font::plain));
     }
 
     inline juce::Font mono (float h, bool bold = false)
     {
-        return juce::Font (juce::FontOptions ("Consolas", snapFontSize (h, uiScale()),
+        return juce::Font (juce::FontOptions (juce::String (ST_FONT_MONO), snapFontSize (touchTextSize (h), uiScale()),
                                               bold ? juce::Font::bold : juce::Font::plain));
     }
 
+    //  Hierarchy: a caption is a caption. It must stay visibly smaller than
+    //  the value it names -- enlarging label and value by the same amount is
+    //  what turns a control into an undifferentiated block of text.
     inline juce::Font capsFont (float h, float tracking = 0.16f, bool bold = false)
     {
-        return sans (h, bold).withExtraKerningFactor (tracking);
+        const float role = touchScale() > 1.0f ? (bold ? 0.96f : 0.86f) : 1.0f;
+        return sans (h * role, bold).withExtraKerningFactor (tracking);
+    }
+
+    //  JUCE 9 removed Font::getStringWidthFloat; measuring now lives on
+    //  GlyphArrangement (or TextLayout). This keeps the call sites short.
+    inline int textWidth (const juce::Font& f, const juce::String& s)
+    {
+        return (int) std::ceil (juce::GlyphArrangement::getStringWidth (f, s));
     }
 
     // A glyph rasterised at a half-pixel offset is smeared across two device
@@ -106,23 +177,89 @@ namespace stui
         return std::round (logicalValue * s) / s;
     }
 
+    //  Pixel-true text. JUCE lays glyphs out with fractional advances (kerning
+    //  factor, tracking, justification), so every glyph after the first lands
+    //  between device pixels and is smeared across two -- small tracked caps
+    //  then read soft however good the type is. This lays the line out, pulls
+    //  every glyph onto the device grid, and draws the run directly.
+    inline void drawSnappedLine (juce::Graphics& g, const juce::String& text,
+                                 const juce::Font& font, juce::Colour colour,
+                                 juce::Rectangle<float> area, juce::Justification just)
+    {
+        if (text.isEmpty() || area.getWidth() <= 0.0f) return;
+        juce::GlyphArrangement ga;
+        ga.addLineOfText (font, text, 0.0f, 0.0f);
+        const int n = ga.getNumGlyphs();
+        if (n <= 0) return;
+        const auto box = ga.getBoundingBox (0, n, true);
+        if (box.isEmpty()) return;
+
+        float x = area.getX();
+        const auto hf = just.getOnlyHorizontalFlags();
+        if (hf & juce::Justification::horizontallyCentred)
+            x += (area.getWidth() - box.getWidth()) * 0.5f;
+        else if (hf & juce::Justification::right)
+            x += area.getWidth() - box.getWidth();
+
+        //  single line: vertical flag decides how the ink box hangs in the band
+        const auto vf = just.getOnlyVerticalFlags();
+        float yTop = area.getY();
+        if (vf & juce::Justification::verticallyCentred)
+            yTop += (area.getHeight() - box.getHeight()) * 0.5f;
+        else if (vf & juce::Justification::bottom)
+            yTop += area.getHeight() - box.getHeight();
+
+        const float dx = snapToPixel (x) - box.getX();
+        const float dy = snapToPixel (yTop) - box.getY();
+
+        g.setColour (colour);
+        for (int i = 0; i < n; ++i)
+        {
+            auto& gl = ga.getGlyph (i);
+            gl.moveBy (snapToPixel (gl.getLeft() + dx) - gl.getLeft(), dy);
+            gl.draw (g);
+        }
+    }
+
     inline void drawCaps (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area,
                           juce::Colour colour, juce::Justification just = juce::Justification::centredLeft,
                           float size = 8.4f, float tracking = 0.16f)
     {
-        g.setColour (colour);
-        g.setFont (capsFont (size, tracking));
+        auto font = capsFont (size, tracking);
 
-        auto r = area.toFloat();
-        r.setX (snapToPixel (r.getX()));
-        r.setY (snapToPixel (r.getY()));
-        g.drawText (text, r, just, false);
+        //  A caption that does not fit shrinks its point size -- never its
+        //  glyphs. Narrowed letters ("FEEDBACK" squeezed to 80 % width) read
+        //  as a printing fault; the same word a half point smaller just fits.
+        if (textWidth (font, text) > area.getWidth())
+        {
+            float h = size;
+            for (; h > size - 1.5f; h -= 0.5f)
+            {
+                font = capsFont (h, tracking);
+                if (textWidth (font, text) <= area.getWidth()) break;
+            }
+            if (textWidth (font, text) > area.getWidth())
+            {
+                g.setColour (colour);
+                g.setFont (font);
+                g.drawFittedText (text, area, just, 1, 1.0f);
+                return;
+            }
+        }
+        drawSnappedLine (g, text, font, colour, area.toFloat(), just);
     }
 
     // layout constants -- one grid for the whole page
     constexpr int kMargin   = 30;
     constexpr int kGutter   = 8;
     constexpr int kContentW = 740;
+
+    //  One uniform margin on all four sides. The artwork itself used to start
+    //  at y=8, so the whole sheet is nudged down by the difference to give the
+    //  top the same breathing room as the left and right edges.
+    constexpr int kEdge           = 30;
+    constexpr int kTopShift       = kEdge - 8;   // artwork used to start at y=8
+    constexpr int kLandBottomAdj  = kEdge - 16;  // landscape: dial used to end 16 pt short
 
     //  Vertical rhythm. Everything below the stage is positioned off these,
     //  so the page can be tightened in exactly one place. Text sizes are
@@ -138,13 +275,27 @@ namespace stui
     constexpr int kStageH   = 740;
     constexpr int kRowH     = 46;                   // one control row
     constexpr int kRow1Y    = 822;                  // tempo / chord / tension
-    constexpr int kRow2Y    = 874;                  // effects
+    constexpr int kRow2Y    = kRow1Y + kRowH + kGutter;  // effects: same gap as the columns
     constexpr int kRuleY    = 932;                  // hairline + VOICES header
     constexpr int kHeadY    = 934;
     constexpr int kCardY    = 958;                  // first voice card
     constexpr int kCardH    = 96;
     constexpr int kCardGapY = 4;
-    constexpr int kCardBotPad = 14;
+    constexpr int kCardBotPad = kEdge;
+
+    //  Landscape is the same sheet turned on its side: a square stage on the
+    //  left, one control column on the right. Both views have a fixed size --
+    //  no window scaling, no system full-screen. 1600 x 800 is wide enough for
+    //  a 700 pt dial and a full column of four voice cards at native type size.
+    constexpr int kLandW      = 1600;
+    constexpr int kLandH      = 800;
+    constexpr int kLandStage  = 700;
+    constexpr int kLandRightX = 840;
+    constexpr int kLandRightW = 730;
+    //  Four cards + three gaps end at y=784, the same line as the 700 pt
+    //  stage bottom (84 + 700) -- the two columns share one bottom edge.
+    constexpr int kLandCardH  = 124;
+    constexpr int kLandCardGap = 14;
 }
 
 //==============================================================================
@@ -167,6 +318,19 @@ public:
     // way to get a labelled box into a card band that is 24-30 px tall
     void setInlineCaption (bool shouldInline) { inlineCaption = shouldInline; repaint(); }
 
+    //  Short value-in-a-box controls (OCT, CH) on a touch screen: keep the
+    //  inline caption but give back the padding a full-size picker needs.
+    void setTouchCompact (bool c) { touchCompact = c; repaint(); }
+
+    //  A row of controls can share one panel: the panel owns the ground and
+    //  the dividers, the cells only draw their content.
+    void setFrameDrawn (bool f) { frameDrawn = f; repaint(); }
+
+    //  A picker sitting in a row of MiniButtons must show the same face size:
+    //  buttons inset their plate, pickers draw to the edge. Inset only the
+    //  frame; the hit target and the control's position never change.
+    void setFaceInset (int i) { faceInset = i; repaint(); }
+
     // faint caps tag at the right edge (the patch family: LOW / MID / HIGH) --
     // it fills the long box with information instead of air
     void setTrailingText (const juce::String& t) { if (t == trailing) return; trailing = t; repaint(); }
@@ -177,6 +341,10 @@ public:
     std::function<void (juce::StringArray& items, juce::StringArray& ids, int& selected)> menuBuilder;
     // optional section header for entry i (chord families, timbre families)
     std::function<juce::String (int index)> groupOf;
+    //  Display-only text transform. The menu keeps the full entry ("ENSEMBLE · L"
+    //  vs "ENSEMBLE · S" must stay distinguishable where you choose), but the
+    //  closed box shows the short form -- one name length per row, one type size.
+    std::function<juce::String (const juce::String&)> displayOf;
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -189,6 +357,9 @@ private:
     int sel = 0;
     bool hover = false;
     bool inlineCaption = false;
+    bool touchCompact = false;
+    bool frameDrawn = true;
+    int faceInset = 0;
 };
 
 //==============================================================================
@@ -208,6 +379,14 @@ public:
     void setCompact (bool c) { compact = c; repaint(); }
     void setActiveFace (bool solid) { solidFace = solid; repaint(); }
 
+    //  Row-grid alignment. flushFace: the plate shares the exact outer bounds
+    //  of the framed boxes beside it, instead of insetting a touch-slop margin.
+    //  textTopInset: the caption band height of the row -- the button's glyph
+    //  and label centre in the band BELOW that line, so every value and every
+    //  button text in the row shares one baseline.
+    void setFlushFace (bool f) { flushFace = f; repaint(); }
+    void setTextTopInset (int px) { textTopInset = px; repaint(); }
+
     // a small dot in the corner: this button is on a timer, not just a click
     void setArmed (bool a) { if (armed == a) return; armed = a; repaint(); }
 
@@ -224,6 +403,8 @@ private:
     Glyph glyph = Glyph::none;
     bool toggle = false, on = false, hover = false, down = false;
     bool compact = false, solidFace = false, armed = false;
+    bool flushFace = false;
+    int textTopInset = 0;
 };
 
 //==============================================================================
@@ -248,6 +429,7 @@ public:
     // framed = the strip owns its own 1 px cell border (page grid);
     // unframed = it lives inside a card and only draws label + track
     void setFramed (bool f) { framed = f; repaint(); }
+    void setFrameDrawn (bool f) { frameDrawn = f; repaint(); }
 
     std::function<void (double)> onChange;
 
@@ -268,6 +450,7 @@ private:
     int decimals = 0;
     bool hover = false;
     bool framed = true;
+    bool frameDrawn = true;
     juce::StringArray tickLabels;
     juce::Rectangle<int> trackArea;
 };
@@ -306,8 +489,21 @@ private:
 class StageView : public juce::Component
 {
 public:
-    explicit StageView (StringTheoryProcessor&);
+    explicit StageView (StringTheoryModel&);
     void paint (juce::Graphics&) override;
+
+    //  Touch play. A finger either grabs a ball (and can throw it) or plucks
+    //  the string it lands on. Both are message-thread gestures; the model
+    //  serialises them against the audio thread itself.
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+    //  A double-click on the hub toggles the compact layout's enlarged disc.
+    //  The editor owns the layout, so it supplies the handler; on tablet this
+    //  is never assigned and a double-click simply plucks like any other tap.
+    std::function<void()> onHubDoubleClick;
 
     // advances the little UI animations (chord cross-fade) and reports whether
     // the stage still has something to draw -- the editor only repaints when it
@@ -344,9 +540,23 @@ private:
     void paintBalls (juce::Graphics&, juce::Point<float> c, float radius);
     void paintChordPlate (juce::Graphics&);
 
-    StringTheoryProcessor& proc;
+    //  Shared by the three touch handlers: local point -> plate coordinates
+    struct Hit
+    {
+        juce::Point<float> n;      // normalised, rim = 1
+        float r = 0.0f;
+        float angle = 0.0f;
+        bool  inside = false;
+    };
+    Hit hitTest (juce::Point<float> local) const;
+    void pluckAt (const Hit&);
+    int  ballUnder (const Hit&) const;
+    int  voiceNearest (float angle) const;
+
+    StringTheoryModel& proc;
     Frame frame;
     float cx = 0.0f, cy = 0.0f, radius = 100.0f;
+    juce::Rectangle<float> plateRect;
 
     // chord change animation
     juce::String chordNow, chordPrev;
@@ -356,6 +566,14 @@ private:
 
     // idle watchdog: counts frames in which the stage has nothing left to draw
     int   frozenTicks = 0;
+
+    // ---- touch state ------------------------------------------------------
+    bool  touching   = false;
+    int   dragVoice  = -1;
+    int   lastPluckString = -1;
+    juce::Point<float> touchPt { };
+    juce::Point<float> dragFrom { };
+    double dragTime = 0.0;
 };
 
 //==============================================================================
@@ -366,7 +584,7 @@ private:
 class VoiceCard : public juce::Component
 {
 public:
-    VoiceCard (StringTheoryProcessor&, int voiceIndex);
+    VoiceCard (StringTheoryModel&, int voiceIndex);
     void refresh();
 
     std::function<void (int)> onDelete;
@@ -377,7 +595,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
 
 private:
-    StringTheoryProcessor& proc;
+    StringTheoryModel& proc;
     int index = 0;
 
     //  Voice 1 is the fixed chord voice: no ball, it walks the progression and
@@ -410,17 +628,21 @@ private:
     MiniButton delButton { "" };
 };
 
+#if ST_HAS_DESKTOP_EDITOR
 //==============================================================================
 class StringTheoryEditor : public juce::AudioProcessorEditor,
                            private juce::Timer
 {
 public:
-    explicit StringTheoryEditor (StringTheoryProcessor&);
+    explicit StringTheoryEditor (StringTheoryModel&);
     ~StringTheoryEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+
+    //  The LANDSCAPE button and the offline layout preview both drive this.
+    void setFullView (bool landscape);
 
 private:
     void timerCallback() override;
@@ -429,8 +651,22 @@ private:
     void setPage (int p);
     void buildMidiMenu (juce::StringArray& items, juce::StringArray& ids, int& selected) const;
     int  contentBottom() const;
+    void layoutPortrait();
+    void layoutLandscape();
+    void updateConstrainer();
+    void applyCanvasSize();
+    juce::AffineTransform canvasTransform() const;
 
-    StringTheoryProcessor& proc;
+    StringTheoryModel& proc;
+
+    //  All controls live in one canvas at native size. Portrait and landscape
+    //  are two fixed layouts; the button swaps between them. The host window
+    //  may be dragged to any size -- the canvas is fitted into it with a
+    //  single uniform scale, so controls keep their proportions and hitTests.
+    juce::Component content;
+    bool  landscape = false;
+    float canvasScale = 1.0f;
+    int   canvasX = 0, canvasY = 0;
 
     StageView stage;
 
@@ -452,6 +688,8 @@ private:
     MiniButton internalButton { "SYNTH", true };
 
     ChoiceBox midiOutBox;
+    ChoiceBox zoomBox;
+    MiniButton fullButton { "LANDSCAPE", true };
     MiniButton addButton { "ADD VOICE" };
     MiniButton pageUpButton { "" };
     MiniButton pageDownButton { "" };
@@ -466,3 +704,5 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StringTheoryEditor)
 };
+#endif
+

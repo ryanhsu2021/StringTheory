@@ -6,7 +6,7 @@
 #include <mutex>
 #include <vector>
 
-#include "StrumModel.h"
+#include "StringTheoryModel.h"
 #include "StringSynth.h"
 
 //==============================================================================
@@ -19,7 +19,8 @@
 //                channel, either to the host bus (VST3) or to a hardware port
 //                (standalone).
 //==============================================================================
-class StringTheoryProcessor : public juce::AudioProcessor
+class StringTheoryProcessor : public juce::AudioProcessor,
+                              public StringTheoryModel
 {
 public:
     StringTheoryProcessor();
@@ -48,54 +49,17 @@ public:
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
 
-    //==== model ===============================================================
-    st::StrumWorld world;
-
-    // ---- global parameters (message thread writes, audio thread reads) ------
-    // defaults = the factory sound: a fairly wet ambient send, dotted-eighth
-    // echo off, straight 1/8, output just under unity
-    std::atomic<float> reverbMix { 0.67f };
-    std::atomic<float> delayMix  { 0.55f };
-    std::atomic<float> delayFb   { 0.30f };
-    std::atomic<int>   delayDiv  { 0 };      // 0 = 1/8, 1 = 1/8D, 2 = 1/4, 3 = 1/4D, 4 = 1/2
-    std::atomic<float> master    { 0.60f };
-    // TENSION lives in `world.tension` -- the model owns it, so the editor, the
-    // visuals and the synth all read one single value.
-
-    //==== transport ===========================================================
-    void setPlaying (bool on)
-    {
-        if (! on) panicMidi();
-        world.playing.store (on);
-    }
-    bool isRunning() const { return world.playing.load(); }
-
-    //==== voices ==============================================================
-    void addVoice();
-    void removeVoice (int index);
-    int  voiceCount() const { return world.voiceCount; }
-    void setVoiceRate  (int i, int r);
-    void setVoiceRandomRate (int i, bool on);   // R: re-roll the division every few beats
-    void setVoiceRand  (int i, double v);
-    void setVoiceGain  (int i, double g);
-    void setVoiceTimbre (int i, int t);
-
-    // re-assign the six chord tones across the strings (RETUNE)
-    void retuneStrings()      { world.retuneNow(); }
-    void setRetuneBars (int bars) { world.retuneBars.store (juce::jlimit (0, 16, bars)); }
-    void setVoiceOctave (int i, int o);
-    void setVoiceChannel (int i, int ch);
-    void setVoiceFollow (int i, bool f);
-    void setVoiceMute (int i, bool m);
-    void setVoiceSolo (int i, bool s);
-
     //==== MIDI out ============================================================
-    juce::StringArray midiPorts() const;
-    void setMidiRoute (const juce::String& routeId);   // "OFF" | "HOST" | device id
-    juce::String getMidiRoute() const { return midiRoute; }
-    void flushMidi();
-    void panicMidi();
+    //  实现侧的差异全在基类的虚函数里：这层只管打开 / 关闭硬件端口。
+    void enumerateMidiPorts (juce::StringArray& names, juce::StringArray& ids) const override;
+    void flushMidi() override;
+    void panicMidi() override;
 
+protected:
+    void midiRouteChanged (const juce::String& routeId) override;
+    void voiceTimbreChanged (int voiceIndex) override;
+
+public:
     //==== state ===============================================================
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -133,7 +97,6 @@ private:
     std::vector<PendingMsg> pendingMidi;
     std::mutex midiMutex;
     std::unique_ptr<juce::MidiOutput> midiOutput;
-    juce::String midiRoute { "HOST" };
     std::atomic<bool> midiPortOpen { false };
 
     double gateSeconds = 0.30;

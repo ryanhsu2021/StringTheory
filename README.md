@@ -32,6 +32,17 @@ Grab the latest build from [Releases](https://github.com/ryanhsu2021/StringTheor
 Windows 10/11 x64. The builds are unsigned, so SmartScreen may ask once —
 *More info → Run anyway*.
 
+### iPad build
+
+`StringTheory-iPad-<version>.ipa` is a portrait-only, full-screen standalone
+app for iPad (iOS/iPadOS 16+). It is unsigned; install it with your usual
+sideloading tool, which signs it with your own Apple ID.
+
+The iPad interface is laid out for fingers: large type, 44 pt controls, a
+full-width circular plate, four voice cards always visible, and the chord
+read-out in the masthead so nothing covers the strings. One finger at a time —
+there are no two-finger gestures and no haptic vibration.
+
 ## Controls
 
 | Control | What it does |

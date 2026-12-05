@@ -1117,6 +1117,47 @@ int main()
         proc.setPlaying (false);
     }
 
+    //---- touch play ---------------------------------------------------------
+    //  A finger is not a ball. It must speak on the block it lands on, whether
+    //  or not the transport runs, and it must NOT be dragged onto the grid --
+    //  a pluck the player hears 40 ms late reads as a broken instrument.
+    std::printf ("== touch play =======================================\n");
+    {
+        proc.world.setVoiceCount (4);
+        proc.setVoiceGain (1, 1.0);
+        proc.setVoiceMute (1, false);
+        proc.setVoiceSolo (1, false);
+        proc.world.quantGrid.store (3);          // 1/16 armed: the touch ignores it
+
+        st::StrumEvent ev[256];
+        int n = 0;
+
+        proc.setPlaying (false);                 // tapping a string needs no transport
+        proc.world.requestPluck (2, 0.4f, 0.9f, 1);
+        {
+            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            proc.world.update (0.01, 480, ev, n);
+        }
+        std::printf ("  stopped + tap -> %d note(s)\n", n);
+        check (n == 1, "one touch is exactly one note");
+        check (n == 1 && ev[0].sampleOffset == 0, "the touch speaks on its own sample");
+        check (n == 1 && ev[0].voice == 1 && ev[0].stringIdx == 2,
+               "it speaks on the string that was touched");
+        check (n == 1 && ev[0].velocity > 0.5f, "a hard pluck is loud");
+
+        // a muted voice must stay silent even under a finger
+        proc.setVoiceMute (1, true);
+        proc.world.requestPluck (2, 0.4f, 0.9f, 1);
+        {
+            const juce::SpinLock::ScopedLockType sl (proc.world.lock);
+            proc.world.update (0.01, 480, ev, n);
+        }
+        check (n == 0, "a muted voice does not answer a touch");
+        proc.setVoiceMute (1, false);
+
+        proc.world.quantGrid.store (3);
+    }
+
     std::printf ("=====================================================\n");
     std::printf ("RESULT %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

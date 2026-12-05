@@ -81,42 +81,71 @@ juce::String ChoiceBox::getSelectedId() const
 void ChoiceBox::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds();
+    const bool touch = stui::isTouch();
+    const bool hot   = hover && ! touch;   // a finger leaves no mouse-over behind
     const bool hasCaption = caption.isNotEmpty();
-    const juce::String text = items.isEmpty() ? juce::String ("--")
-                                              : items[juce::jlimit (0, items.size() - 1, sel)];
+    const juce::String rawText = items.isEmpty() ? juce::String ("--")
+                                                 : items[juce::jlimit (0, items.size() - 1, sel)];
+    const juce::String text = displayOf ? displayOf (rawText) : rawText;
 
-    g.setColour (hover ? stui::field() : stui::card());
-    g.fillRect (b);
-    g.setColour (hover ? stui::ink3() : stui::hair());
-    g.drawRect (b, 1.0f);
+    if (frameDrawn)
+    {
+        auto frame = b;
+        if (faceInset > 0) frame = b.reduced (faceInset);
+        g.setColour (hot ? stui::field() : stui::card());
+        if (touch) g.fillRoundedRectangle (frame.toFloat(), 7.0f);
+        else       g.fillRect (frame);
+        g.setColour (hot ? stui::ink3() : stui::hair());
+        if (touch) g.drawRoundedRectangle (frame.toFloat().reduced (0.5f), 7.0f, 1.0f);
+        else       g.drawRect (frame, 1.0f);
+    }
 
-    auto inner = b.reduced (10, 0);
+    const bool tightTouch = touch && touchCompact;
+    auto inner = b.reduced (tightTouch ? 6 : (touch ? 12 : 10), 0);
 
     if (hasCaption && inlineCaption)
     {
         // caption in its own left column, value right after it: one line, so
         // the control fits a 24-30 px band inside a voice card
-        const auto capFont = stui::capsFont (9.0f, 0.15f);
-        const int capW = (int) std::ceil (capFont.getStringWidthFloat (caption)) + 8;
-        auto cap = inner.removeFromLeft (juce::jmin (capW, inner.getWidth() / 2));
-        stui::drawCaps (g, caption, cap, stui::ink3(), juce::Justification::centredLeft, 9.0f, 0.15f);
+        //  Inside cards both end-texts step down one size together -- they are
+        //  the same tier of information, and the room belongs to the value.
+        const float sideSize = touch ? 8.0f : 9.0f;
+        const auto capFont = stui::capsFont (sideSize, 0.15f);
+        const int capW = stui::textWidth (capFont, caption)
+                       + (tightTouch ? 4 : stui::touchGap (8.0f));
+        //  A caption is allowed most of a narrow box: splitting it in half
+        //  turned "OCT" into "OC" the moment the type grew for a tablet.
+        auto cap = inner.removeFromLeft (juce::jmin (capW, inner.getWidth() * (tightTouch ? 3 : 2) / 4));
+        stui::drawCaps (g, caption, cap, stui::ink3(), juce::Justification::centredLeft, sideSize, 0.15f);
         inner.removeFromLeft (2);
     }
     else if (hasCaption)
     {
-        stui::drawCaps (g, caption, inner.removeFromTop (16), stui::ink3(),
-                        juce::Justification::centredLeft, 9.0f, 0.15f);
+        //  One caption rhythm page-wide: the band matches the ParamStrip
+        //  cells, so every first-row label sits at the second row's distance
+        //  from the border -- and on the same horizontal line as its
+        //  neighbours, whatever kind of control it names.
+        auto capBand = inner.removeFromTop (touch ? stui::touchGap (17.0f) : 16);
+        const float capSize = 9.0f;
+        stui::drawCaps (g, caption, capBand, stui::ink3(),
+                        juce::Justification::centredLeft, capSize, 0.15f);
     }
 
-    auto chev = inner.removeFromRight (14);
+    auto chev = inner.removeFromRight (tightTouch ? 10 : (touch ? 16 : 14));
+    if (touch && ! tightTouch) inner.removeFromRight (2);   // value never touches the arrow
 
     if (trailing.isNotEmpty())
     {
-        const auto tf = stui::capsFont (8.2f, 0.20f);
-        const int tw = (int) std::ceil (tf.getStringWidthFloat (trailing)) + 4;
+        //  One scale for both ends of the row: the family tag matches the
+        //  caption's size and tracking, so a card reads TIMBRE / MID as the
+        //  same voice at both edges. Desktop keeps its original tag size.
+        const float tagSize  = touch ? 8.0f : 8.2f;
+        const float tagTrack = touch ? 0.15f : 0.20f;
+        const auto tf = stui::capsFont (tagSize, tagTrack);
+        const int tw = stui::textWidth (tf, trailing) + 4;
         auto tag = inner.removeFromRight (juce::jmin (tw, inner.getWidth() / 2));
         stui::drawCaps (g, trailing, tag, stui::ink3().withAlpha (0.85f),
-                        juce::Justification::centredRight, 8.2f, 0.20f);
+                        juce::Justification::centredRight, tagSize, tagTrack);
         inner.removeFromRight (8);
     }
 
@@ -124,24 +153,47 @@ void ChoiceBox::paint (juce::Graphics& g)
     {
         const float x = (float) chev.getCentreX();
         const float y = (float) chev.getCentreY();
+        const float s = touch ? 1.35f : 1.0f;
         juce::Path p;
-        p.startNewSubPath (x - 4.2f, y - 2.2f);
-        p.lineTo (x, y + 2.4f);
-        p.lineTo (x + 4.2f, y - 2.2f);
-        g.strokePath (p, juce::PathStrokeType (1.3f));
+        p.startNewSubPath (x - 4.2f * s, y - 2.2f * s);
+        p.lineTo (x, y + 2.4f * s);
+        p.lineTo (x + 4.2f * s, y - 2.2f * s);
+        g.strokePath (p, juce::PathStrokeType (touch ? 1.7f : 1.3f));
     }
 
-    g.setColour (hover ? stui::ink() : stui::ink());
-    if (hasCaption && inlineCaption)
+    g.setColour (stui::ink());
+    if (touch)
     {
-        g.setFont (stui::sans (14.0f));
-        g.drawFittedText (text, inner, juce::Justification::centredLeft, 1, 0.80f);
+        //  Values are never squeezed sideways: a string that does not fit
+        //  steps its point size down in halves until it does -- narrowed
+        //  letters read as a printing fault. Drawn glyph-snapped so the
+        //  type stays crisp on the device grid.
+        auto val = inner;
+        float h    = hasCaption && inlineCaption ? 11.0f : 12.8f;
+        auto  font = stui::sans (h);
+        while (h > 9.0f && stui::textWidth (font, text) > val.getWidth())
+        {
+            h -= 0.5f;
+            font = stui::sans (h);
+        }
+        if (stui::textWidth (font, text) <= val.getWidth())
+        {
+            stui::drawSnappedLine (g, text, font, stui::ink(), val.toFloat(),
+                                   juce::Justification::centredLeft);
+        }
+        else
+        {
+            g.setFont (font);
+            g.drawFittedText (text, val, juce::Justification::centredLeft, 1, 1.0f);
+        }
     }
     else
     {
         g.setFont (stui::sans (hasCaption ? 15.0f : 15.5f));
-        g.drawFittedText (text, inner.reduced (0, hasCaption ? 4 : 0),
-                          juce::Justification::centredLeft, 1, 0.82f);
+        auto v2 = inner;
+        if (hasCaption) v2.reduce (0, 4);
+        g.drawFittedText (text, v2,
+                          juce::Justification::centredLeft, 1, 0.80f);
     }
 }
 
@@ -205,78 +257,163 @@ void MiniButton::setOn (bool shouldBeOn, bool notify)
 
 void MiniButton::paint (juce::Graphics& g)
 {
-    auto b = getLocalBounds().toFloat().reduced (0.5f);
+    //  On a tablet the hit target is 44 px wide; the plate it draws should
+    //  still read as a button rather than a slab, so big targets inset their
+    //  face and leave the extra area as touch slop.
+    const bool touch = stui::isTouch();
+    const bool hot   = hover && ! touch;
+    //  flushFace: when a button sits in a row of framed boxes its plate must
+    //  share their exact outer edge -- an inset face reads as a smaller,
+    //  misaligned control even when the bounds are identical.
+    const float faceInset = flushFace ? 0.5f
+                          : (getWidth() >= 40 && getHeight() >= 40) ? (touch ? 4.0f : 3.0f)
+                                                                    : 0.5f;
+    auto b = getLocalBounds().toFloat().reduced (faceInset);
     const bool filled = (toggle && on) || solidFace;
 
     if (filled)
     {
         g.setColour (stui::ink());
-        g.fillRect (b);
+        if (touch) g.fillRoundedRectangle (b, 7.0f);
+        else       g.fillRect (b);
     }
     else
     {
-        g.setColour (hover ? stui::field() : stui::card());
-        g.fillRect (b);
-        g.setColour (hover ? stui::ink3() : stui::hair());
-        g.drawRect (b, 1.0f);
+        g.setColour (hot ? stui::field() : stui::card());
+        if (touch) g.fillRoundedRectangle (b, 7.0f);
+        else       g.fillRect (b);
+        g.setColour (hot ? stui::ink3() : stui::hair());
+        if (touch) g.drawRoundedRectangle (b.reduced (0.5f), 7.0f, 1.0f);
+        else       g.drawRect (b, 1.0f);
     }
 
-    auto fg = filled ? stui::paper() : (hover ? stui::ink() : stui::ink2());
+    auto fg = filled ? stui::paper() : (hot ? stui::ink() : stui::ink2());
     if (! isEnabled()) fg = fg.withAlpha (0.30f);
     g.setColour (fg);
 
-    auto area = getLocalBounds().reduced (4, 0);
-    const float gh = (float) juce::jmin (getHeight(), 14);
+    auto area = getLocalBounds().reduced (touch ? 6 : 4, 0);
+    //  Drop below the row's caption band so the button text lands on the same
+    //  baseline as the values in the framed boxes beside it.
+    if (textTopInset > 0)
+        area = area.withTop (area.getY() + textTopInset);
+    const float gh = (float) juce::jmin (getHeight() - textTopInset, touch ? 18 : 14);
 
-    if (glyph != Glyph::none)
+    //  Icon and word are laid out as one measured group, hung on the font's
+    //  ink box. Centring each piece in its own cell read as misalignment:
+    //  fitted-text centring counts the trailing letterspacing as width, so
+    //  RETUNE's word sat left of its plate centre, and PLAY's triangle lived
+    //  in a fixed left cell while its word centred in what remained -- the
+    //  group drifted and the plate read unbalanced.
+    const bool  hasGlyph = glyph != Glyph::none;
+    const bool  hasWord  = label.isNotEmpty();
+    const auto  wordFont = stui::capsFont (touch ? 9.0f : 9.8f, 0.16f);
+    juce::GlyphArrangement ga;
+    if (hasWord) ga.addLineOfText (wordFont, label, 0.0f, 0.0f);
+    const auto ink = ga.getNumGlyphs() > 0
+                       ? ga.getBoundingBox (0, ga.getNumGlyphs(), true)
+                       : juce::Rectangle<float>();
+    const float glyphW  = hasGlyph ? juce::jmax (10.0f, gh - 3.0f) : 0.0f;
+    const float wordGap = (hasGlyph && hasWord) ? 4.0f : 0.0f;
+    const float total   = glyphW + wordGap + ink.getWidth();
+    const float midY    = (float) area.getCentreY();
+
+    //  Icon-only buttons skip the width test entirely: the glyph is a few
+    //  pixels and has no shrink-to-fit fallback, so a narrow delete/arrow
+    //  plate must still draw it instead of rendering as an empty box.
+    if ((hasGlyph && ! hasWord)
+        || (total <= (float) area.getWidth() && (ga.getNumGlyphs() > 0 || hasGlyph)))
     {
-        auto glyphArea = label.isEmpty() ? area
-                                         : area.removeFromLeft (juce::jmin (area.getWidth(), (int) (gh + 6)));
-        const float x = (float) glyphArea.getCentreX();
-        const float y = (float) glyphArea.getCentreY();
-        juce::Path p;
+        float x = area.getX() + ((float) area.getWidth() - total) * 0.5f;
 
-        switch (glyph)
+        if (hasGlyph)
         {
-            case Glyph::play:
-                p.addTriangle (x - 3.2f, y - 4.4f, x - 3.2f, y + 4.4f, x + 4.4f, y);
-                g.fillPath (p);
-                break;
-            case Glyph::stop:
-                g.fillRect (juce::Rectangle<float> (x - 3.4f, y - 3.4f, 6.8f, 6.8f));
-                break;
-            case Glyph::plus:
-                g.drawLine (x - 4.0f, y, x + 4.0f, y, 1.2f);
-                g.drawLine (x, y - 4.0f, x, y + 4.0f, 1.2f);
-                break;
-            case Glyph::up:
-                p.addTriangle (x, y - 4.0f, x - 4.2f, y + 3.0f, x + 4.2f, y + 3.0f);
-                g.strokePath (p, juce::PathStrokeType (1.2f));
-                break;
-            case Glyph::down:
-                p.addTriangle (x, y + 4.0f, x - 4.2f, y - 3.0f, x + 4.2f, y - 3.0f);
-                g.strokePath (p, juce::PathStrokeType (1.2f));
-                break;
-            case Glyph::cross:
-                g.drawLine (x - 3.6f, y - 3.6f, x + 3.6f, y + 3.6f, 1.15f);
-                g.drawLine (x - 3.6f, y + 3.6f, x + 3.6f, y - 3.6f, 1.15f);
-                break;
-            case Glyph::none:
-                break;
+            const float gx = x + glyphW * 0.5f;
+            if (touch)
+            {
+                g.saveState();
+                g.addTransform (juce::AffineTransform::scale (1.28f, 1.28f, gx, midY));
+            }
+            juce::Path p;
+
+            switch (glyph)
+            {
+                case Glyph::play:
+                    p.addTriangle (gx - 3.2f, midY - 4.4f, gx - 3.2f, midY + 4.4f, gx + 4.4f, midY);
+                    g.fillPath (p);
+                    break;
+                case Glyph::stop:
+                    g.fillRect (juce::Rectangle<float> (gx - 3.4f, midY - 3.4f, 6.8f, 6.8f));
+                    break;
+                case Glyph::plus:
+                    g.drawLine (gx - 4.0f, midY, gx + 4.0f, midY, 1.2f);
+                    g.drawLine (gx, midY - 4.0f, gx, midY + 4.0f, 1.2f);
+                    break;
+                case Glyph::up:
+                    p.addTriangle (gx, midY - 4.0f, gx - 4.2f, midY + 3.0f, gx + 4.2f, midY + 3.0f);
+                    g.strokePath (p, juce::PathStrokeType (1.2f));
+                    break;
+                case Glyph::down:
+                    p.addTriangle (gx, midY + 4.0f, gx - 4.2f, midY - 3.0f, gx + 4.2f, midY - 3.0f);
+                    g.strokePath (p, juce::PathStrokeType (1.2f));
+                    break;
+                case Glyph::cross:
+                    g.drawLine (gx - 3.6f, midY - 3.6f, gx + 3.6f, midY + 3.6f, 1.15f);
+                    g.drawLine (gx - 3.6f, midY + 3.6f, gx + 3.6f, midY - 3.6f, 1.15f);
+                    break;
+                case Glyph::none:
+                    break;
+            }
+            if (touch) g.restoreState();
+
+            x += glyphW + wordGap;
+        }
+
+        //  Baseline chosen so the ink box (what the eye reads) centres on the
+        //  plate, not the font's line box -- caps then sit dead centre. Both
+        //  origin and every glyph land on the device grid (tracking advances
+        //  are fractional; unsnapped runs read soft).
+        if (ga.getNumGlyphs() > 0)
+        {
+            juce::GlyphArrangement placed;
+            placed.addLineOfText (wordFont, label, stui::snapToPixel (x - ink.getX()),
+                                  stui::snapToPixel (midY - ink.getCentreY()));
+            for (int i = 0; i < placed.getNumGlyphs(); ++i)
+            {
+                auto& gl = placed.getGlyph (i);
+                gl.moveBy (stui::snapToPixel (gl.getLeft()) - gl.getLeft(), 0.0f);
+            }
+            placed.draw (g, juce::AffineTransform());
         }
     }
-
-    if (label.isNotEmpty())
+    else if (hasWord)
     {
+        //  Fallback for a word too wide for the plate: the point size gives,
+        //  the glyphs never narrow -- a squeezed word reads as a fault.
         if (compact)
         {
-            g.setFont (stui::sans (12.5f, true));
-            g.drawFittedText (label, area, juce::Justification::centred, 1, 0.80f);
+            float h    = 12.5f;
+            auto  font = stui::sans (h, true);
+            while (h > 9.5f && stui::textWidth (font, label) > area.getWidth())
+            {
+                h -= 0.5f;
+                font = stui::sans (h, true);
+            }
+            stui::drawSnappedLine (g, label, font, fg,
+                                   area.toFloat(), juce::Justification::centred);
         }
         else
         {
-            g.setFont (stui::capsFont (9.8f, 0.16f));
-            g.drawFittedText (label, area, juce::Justification::centred, 1, 0.72f);
+            //  one caption tier: button words sit at the same size as the row
+            //  labels, so PLAY and BPM read as one voice across the sheet
+            float h    = touch ? 9.0f : 9.8f;
+            auto  font = stui::capsFont (h, 0.16f);
+            while (h > 6.5f && stui::textWidth (font, label) > area.getWidth())
+            {
+                h -= 0.5f;
+                font = stui::capsFont (h, 0.16f);
+            }
+            stui::drawSnappedLine (g, label, font, fg,
+                                   area.toFloat(), juce::Justification::centred);
         }
     }
 
@@ -284,7 +421,8 @@ void MiniButton::paint (juce::Graphics& g)
     if (armed)
     {
         g.setColour (stui::ball (0));
-        g.fillEllipse ((float) getWidth() - 10.0f, 6.0f, 4.0f, 4.0f);
+        const float d = touch ? 6.0f : 4.0f;
+        g.fillEllipse ((float) getWidth() - d - 5.0f, 5.0f, d, d);
     }
 }
 
@@ -336,6 +474,8 @@ void ParamStrip::setDetent (double at)
 void ParamStrip::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds();
+    const bool touch = stui::isTouch();
+    const bool hot   = hover && ! touch;
     const bool stepped = ! tickLabels.isEmpty();
 
     juce::String shown = formatValue (value, decimals, suffix);
@@ -344,23 +484,64 @@ void ParamStrip::paint (juce::Graphics& g)
 
     juce::Rectangle<int> track;
 
+    //  The readout reserve is measured on the WIDEST value the strip can ever
+    //  print, not the current one. Sizing it on `shown` moved the track every
+    //  time the value changed: dragging DIV through 1/1 → 1/8 D → 1/8 made
+    //  the reserve breathe and every tick mark under it jump sideways.
+    juce::String widest = shown;
+    if (stepped)
+    {
+        for (const auto& t : tickLabels)
+            if (stui::textWidth (stui::mono (13.0f), t) > stui::textWidth (stui::mono (13.0f), widest))
+                widest = t;
+    }
+    else
+    {
+        const auto wl = formatValue (lo, decimals, suffix);
+        const auto wh = formatValue (hi, decimals, suffix);
+        widest = stui::textWidth (stui::mono (13.0f), wl) > stui::textWidth (stui::mono (13.0f), wh) ? wl : wh;
+    }
+
+    //  On a tablet the readout rides the caption line instead of the track
+    //  line. The value is what a finger has to read, the track is what it has
+    //  to hit: sharing one line starved the track on a card barely 330 pt
+    //  wide, leaving 25 pt for five RATE positions.
+    //  Only the unframed cells (the ones inside a voice card) adopt it: the
+    //  framed cells of the effects row are narrow enough that a long caption
+    //  and a value cannot share a line, and splitting them mid-word is worse
+    //  than the shorter track they had before.
+    const bool readoutOnTop = stui::isTouch() && ! framed;
+
     if (framed)
     {
         // every cell on the page shares one rhythm: caption on the top line,
         // readout + track on the bottom line
-        g.setColour (hover ? stui::field() : stui::card());
-        g.fillRect (b);
-        g.setColour (hover ? stui::ink3() : stui::hair());
-        g.drawRect (b, 1.0f);
-        b.reduce (10, 0);
+        if (frameDrawn)
+        {
+            g.setColour (hot ? stui::field() : stui::card());
+            g.fillRect (b);
+            g.setColour (hot ? stui::ink3() : stui::hair());
+            g.drawRect (b, 1.0f);
+        }
+        //  10 px of side air on a 392 pt desktop card; on a 65 pt phone-width
+        //  cell that was a third of the cell, so narrow cells get their space.
+        b.reduce (touch ? (frameDrawn ? 12 : 14) : 10, 0);
 
-        auto top = b.removeFromTop (17);
-        stui::drawCaps (g, labelText, top, stui::ink3(), juce::Justification::centredLeft, 9.0f, 0.15f);
+        auto top = b.removeFromTop (stui::touchGap (17.0f));
 
-        auto val = b.removeFromRight (juce::jmin (54, juce::jmax (34, b.getWidth() * 44 / 100)));
+        const float capSize = 9.0f;
+        stui::drawCaps (g, labelText, top, stui::ink3(), juce::Justification::centredLeft,
+                        capSize, 0.15f);
+
+        //  Reserve what the readout measures, not a share of the cell: on a
+        //  narrow card a percentage left the track with room and the value
+        //  with none, so "100 %" became "100".
+        const int need = stui::textWidth (stui::mono (13.0f), widest) + stui::touchGap (8.0f);
+        auto val = b.removeFromRight (juce::jmin (b.getWidth() * 3 / 5,
+                                                  juce::jmax (stui::touchGap (24.0f), need)));
         g.setColour (stui::ink2());
-        g.setFont (stui::mono (13.0f));
-        g.drawText (shown, val, juce::Justification::centredRight, false);
+        stui::drawSnappedLine (g, shown, stui::mono (13.0f), stui::ink2(),
+                               val.toFloat(), juce::Justification::centredRight);
 
         track = b.reduced (1, 0);
     }
@@ -371,25 +552,40 @@ void ParamStrip::paint (juce::Graphics& g)
             // stacked, unframed: caption on the top line, track + readout on
             // the bottom line -- the same rhythm as a framed page cell, which
             // leaves the track enough room for five RATE ticks
-            auto top = b.removeFromTop (juce::jmax (10, b.getHeight() - 16));
-            stui::drawCaps (g, labelText, top, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
+            auto top = b.removeFromTop (readoutOnTop ? stui::touchGap (18.0f)
+                                                     : juce::jmax (10, b.getHeight() - stui::touchGap (16.0f)));
 
-            auto val = b.removeFromRight (juce::jmin (42, juce::jmax (28, b.getWidth() * 33 / 100)));
-            g.setColour (stui::ink2());
-            g.setFont (stui::mono (10.5f));
-            g.drawText (shown, val, juce::Justification::centredRight, false);
+            if (readoutOnTop)
+            {
+                const int need = stui::textWidth (stui::mono (13.0f), widest) + 4;
+                auto val = top.removeFromRight (juce::jmin (b.getWidth() * 3 / 5,
+                                                            juce::jmax (stui::touchGap (24.0f), need)));
+                stui::drawCaps (g, labelText, top, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
+                stui::drawSnappedLine (g, shown, stui::mono (13.0f), stui::ink2(),
+                                       val.toFloat(), juce::Justification::centredRight);
+            }
+            else
+            {
+                stui::drawCaps (g, labelText, top, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
 
-            b.removeFromRight (6);                 // air between track and readout
+                const int need2 = stui::textWidth (stui::mono (10.5f), widest) + stui::touchGap (6.0f);
+                auto val = b.removeFromRight (juce::jmin (b.getWidth() * 2 / 5,
+                                                          juce::jmax (stui::touchGap (24.0f), need2)));
+                stui::drawSnappedLine (g, shown, stui::mono (10.5f), stui::ink2(),
+                                       val.toFloat(), juce::Justification::centredRight);
+
+                b.removeFromRight (6);             // air between track and readout
+            }
+
             track = b.reduced (1, 0);
         }
         else
         {
-            auto left = b.removeFromLeft (juce::jmax (40, b.getWidth() * 36 / 100));
+            auto left = b.removeFromLeft (juce::jmax (stui::touchGap (40.0f), b.getWidth() * 36 / 100));
             stui::drawCaps (g, labelText, left, stui::ink3(), juce::Justification::centredLeft, 8.0f, 0.15f);
             auto right = b.removeFromRight (juce::jmax (30, b.getWidth() * 30 / 100));
-            g.setColour (stui::ink2());
-            g.setFont (stui::mono (10.5f));
-            g.drawText (shown, right, juce::Justification::centredRight, false);
+            stui::drawSnappedLine (g, shown, stui::mono (10.5f), stui::ink2(),
+                                   right.toFloat(), juce::Justification::centredRight);
             b.removeFromRight (5);
             track = b.reduced (1, 0);
         }
@@ -399,6 +595,12 @@ void ParamStrip::paint (juce::Graphics& g)
     // at 1/1 reads as an arrow head glued to the start of the track
     if (stepped) track = track.reduced (3, 0);
 
+    //  A 100 % / 1/16 knob sits exactly on the end of the track. Without a
+    //  pocket the outer half of the disc falls outside the component and is
+    //  clipped by the card edge -- the "cut dot" in the level strips.
+    const float kr = touch ? 5.6f : 3.4f;
+    track = track.reduced ((int) std::ceil (kr + 1.0f), 0);
+
     trackArea = track;
 
     const float frac = (float) juce::jlimit (0.0, 1.0, (value - lo) / juce::jmax (1.0e-9, hi - lo));
@@ -407,15 +609,15 @@ void ParamStrip::paint (juce::Graphics& g)
     const float x1 = (float) track.getRight();
     const float xv = x0 + frac * (x1 - x0);
 
-    g.setColour (hover ? stui::hair() : stui::hairSoft());
-    g.drawLine (x0, y, x1, y, 1.0f);
+    g.setColour (hot ? stui::hair() : stui::hairSoft());
+    g.drawLine (x0, y, x1, y, touch ? 2.0f : 1.0f);
 
     const float xFrom = hasDetent
                           ? x0 + (float) juce::jlimit (0.0, 1.0, (detent - lo) / juce::jmax (1.0e-9, hi - lo)) * (x1 - x0)
                           : x0;
 
     g.setColour (stui::ink());
-    g.drawLine (xFrom, y, xv, y, 1.9f);
+    g.drawLine (xFrom, y, xv, y, touch ? 3.0f : 1.9f);
 
     if (stepped)
     {
@@ -425,7 +627,8 @@ void ParamStrip::paint (juce::Graphics& g)
         {
             const float fx = x0 + (n > 1 ? (float) i / (float) (n - 1) : 0.5f) * (x1 - x0);
             g.setColour (i == cur ? stui::ink() : stui::hair());
-            g.drawLine (fx, y - 4.0f, fx, y + 4.0f, i == cur ? 1.4f : 1.0f);
+            const float th = touch ? 6.0f : 4.0f;
+            g.drawLine (fx, y - th, fx, y + th, i == cur ? (touch ? 2.0f : 1.4f) : 1.0f);
         }
     }
     else if (hasDetent)
@@ -440,9 +643,9 @@ void ParamStrip::paint (juce::Graphics& g)
     }
 
     g.setColour (stui::ink());
-    g.fillEllipse (xv - 3.4f, y - 3.4f, 6.8f, 6.8f);
+    g.fillEllipse (xv - kr, y - kr, kr * 2.0f, kr * 2.0f);
     g.setColour (stui::card());
-    g.fillEllipse (xv - 1.2f, y - 1.2f, 2.4f, 2.4f);
+    g.fillEllipse (xv - kr * 0.35f, y - kr * 0.35f, kr * 0.7f, kr * 0.7f);
 }
 
 void ParamStrip::applyX (int x)
@@ -498,16 +701,31 @@ void DragValue::setValue (double v, bool notify)
 void DragValue::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds();
-    g.setColour (hover ? stui::field() : stui::card());
-    g.fillRect (b);
-    g.setColour (hover ? stui::ink3() : stui::hair());
-    g.drawRect (b, 1.0f);
+    const bool touch = stui::isTouch();
+    const bool hot   = hover && ! touch;
 
-    b.reduce (10, 0);
-    stui::drawCaps (g, caption, b.removeFromTop (16), stui::ink3(), juce::Justification::centredLeft, 9.0f, 0.18f);
+    g.setColour (hot ? stui::field() : stui::card());
+    if (touch) g.fillRoundedRectangle (b.toFloat(), 7.0f);
+    else       g.fillRect (b);
+    g.setColour (hot ? stui::ink3() : stui::hair());
+    if (touch) g.drawRoundedRectangle (b.toFloat().reduced (0.5f), 7.0f, 1.0f);
+    else       g.drawRect (b, 1.0f);
+
+    b.reduce (touch ? 14 : 10, 0);
+    //  Same caption band as the strips and pickers beside it (see ChoiceBox).
+    auto top = b.removeFromTop (touch ? stui::touchGap (17.0f) : stui::touchGap (16.0f));
+    stui::drawCaps (g, caption, top, stui::ink3(), juce::Justification::centredLeft, 9.0f, 0.18f);
     g.setColour (stui::ink());
-    g.setFont (stui::mono (22.0f, true));
-    g.drawText (formatValue (value, decimals, juce::String()), b, juce::Justification::centredLeft, false);
+    if (touch)
+        stui::drawSnappedLine (g, formatValue (value, decimals, juce::String()),
+                               stui::mono (19.0f, true), stui::ink(), b.toFloat(),
+                               juce::Justification::centredLeft);
+    else
+    {
+        g.setFont (stui::mono (22.0f, true));
+        g.drawText (formatValue (value, decimals, juce::String()), b,
+                    juce::Justification::centredLeft, false);
+    }
 }
 
 void DragValue::mouseDown (const juce::MouseEvent& e)
@@ -536,7 +754,7 @@ void DragValue::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelD
 }
 
 //==============================================================================
-StageView::StageView (StringTheoryProcessor& p) : proc (p)
+StageView::StageView (StringTheoryModel& p) : proc (p)
 {
     setPaintingIsUnclipped (true);
     setOpaque (true);
@@ -775,15 +993,20 @@ void StageView::paintStrings (juce::Graphics& g, juce::Point<float> c, float rad
                      .withAlpha (0.72f + 0.22f * fl);
 
         g.setColour (col);
-        g.strokePath (path, juce::PathStrokeType (1.1f + 0.9f * fl, juce::PathStrokeType::mitered,
+        const float sw = (stui::isTouch() ? 1.6f : 1.1f)
+                       + (stui::isTouch() ? 1.0f : 0.9f) * fl;
+        g.strokePath (path, juce::PathStrokeType (sw, juce::PathStrokeType::mitered,
                                                   juce::PathStrokeType::rounded));
     }
 }
 
 void StageView::paintBalls (juce::Graphics& g, juce::Point<float> c, float radius)
 {
+    const bool touch = stui::isTouch();
     const float k = radius / 358.0f;
-    const float br = 9.2f * k;
+    //  A fingertip cannot aim at a 9 pt disc. The visible ball is nearly a
+    //  third larger on the tablet; the grab radius stays generous as well.
+    const float br = touch ? juce::jmax (12.6f * k, 10.5f) : 9.2f * k;
 
     bool anySolo = false;
     for (int i = 0; i < frame.voiceCount; ++i)
@@ -812,55 +1035,62 @@ void StageView::paintBalls (juce::Graphics& g, juce::Point<float> c, float radiu
 
 void StageView::paintChordPlate (juce::Graphics& g)
 {
-    const int x0 = (int) (cx - radius * 0.86f) + 18;
-    const int y0 = (int) (cy - radius * 0.50f) + 16;
+    const float pw    = plateRect.getWidth();
+    const float unit  = juce::jmin (pw / 178.0f, plateRect.getHeight() / 300.0f);
+    const int   x0    = (int) plateRect.getX() + (int) (18.0f * unit);
+    const int   y0    = (int) plateRect.getY() + (int) (16.0f * unit);
 
-    stui::drawCaps (g, "CHORD", { x0, y0, 150, 15 }, stui::ink3(),
-                    juce::Justification::centredLeft, 10.0f, 0.20f);
+    stui::drawCaps (g, "CHORD", { x0, y0, (int) (150 * unit), (int) (15 * unit) }, stui::ink3(),
+                    juce::Justification::centredLeft, 10.0f * unit, 0.20f);
 
-    const auto nameRect = juce::Rectangle<int> (x0 - 2, y0 + 14, 170, 56);
+    const auto nameRect = juce::Rectangle<int> (x0 - 2, y0 + (int) (14 * unit),
+                                                (int) (170 * unit), (int) (56 * unit));
 
     // cross-fade: the old symbol slides up and out, the new one rises in
+    const auto chordFont = stui::serif (42.0f * unit);
     const float f = juce::jlimit (0.0f, 1.0f, chordFade);
-    g.setFont (stui::serif (42.0f));
 
     if (f < 1.0f && chordPrev.isNotEmpty() && chordPrev != chordNow)
     {
-        g.setColour (stui::ink().withAlpha (1.0f - f));
-        g.drawText (chordPrev, nameRect.translated (0, (int) (-8.0f * f)),
-                    juce::Justification::centredLeft, false);
+        stui::drawSnappedLine (g, chordPrev, chordFont, stui::ink().withAlpha (1.0f - f),
+                               nameRect.translated (0, (int) (-8.0f * f)).toFloat(),
+                               juce::Justification::centredLeft);
     }
 
-    g.setColour (stui::ink().withAlpha (0.25f + 0.75f * f));
-    g.drawText (chordNow, nameRect.translated (0, (int) (10.0f * (1.0f - f))),
-                juce::Justification::centredLeft, false);
+    stui::drawSnappedLine (g, chordNow, chordFont,
+                           stui::ink().withAlpha (0.25f + 0.75f * f),
+                           nameRect.translated (0, (int) (10.0f * (1.0f - f))).toFloat(),
+                           juce::Justification::centredLeft);
 
     const int step = juce::jlimit (0, 3, frame.chordStep);
     for (int i = 0; i < 4; ++i)
     {
-        const juce::Rectangle<float> dot ((float) x0 + 2.0f + 20.0f * i,
-                                          (float) y0 + 80.0f, 6.0f, 6.0f);
+        const juce::Rectangle<float> dot ((float) x0 + 2.0f * unit + 20.0f * unit * (float) i,
+                                          (float) y0 + 80.0f * unit, 6.0f * unit, 6.0f * unit);
         if (i == step) { g.setColour (stui::ink()); g.fillRect (dot); }
         else           { g.setColour (stui::hair()); g.drawRect (dot, 1.0f); }
     }
 
-    stui::drawCaps (g, "STRINGS", { x0, y0 + 102, 150, 13 }, stui::ink3(),
-                    juce::Justification::centredLeft, 9.2f, 0.18f);
+    stui::drawCaps (g, "STRINGS", { x0, y0 + (int) (102 * unit), (int) (150 * unit), (int) (13 * unit) },
+                    stui::ink3(), juce::Justification::centredLeft, 9.2f * unit, 0.18f);
 
+    const int stepH = (int) std::round (25.0f * unit);
     for (int i = 0; i < st::kNumStrings; ++i)
     {
-        const int y = y0 + 122 + i * 25;
+        const int y = y0 + (int) (122 * unit) + i * stepH;
         g.setColour (stui::ink3());
-        g.setFont (stui::mono (9.6f));
-        g.drawText (juce::String (st::kNumStrings - i), x0 - 6, y, 14, 18,
-                    juce::Justification::centredRight, false);
+        stui::drawSnappedLine (g, juce::String (st::kNumStrings - i), stui::mono (9.6f * unit),
+                               stui::ink3(), juce::Rectangle<float> ((float) x0 - 6.0f, (float) y, 14.0f, 18.0f),
+                               juce::Justification::centredRight);
 
         const float fl = juce::jlimit (0.0f, 1.0f, frame.flash[(size_t) i]);
-        g.setColour (fl > 0.06f ? stui::ball (frame.flashVoice[(size_t) i]).withAlpha (0.55f + 0.45f * fl)
-                                : stui::ink().withAlpha (0.85f));
-        g.setFont (stui::mono (15.0f));
-        g.drawText (juce::MidiMessage::getMidiNoteName (frame.pitch[(size_t) i], true, true, 4),
-                    x0 + 24, y, 70, 18, juce::Justification::centredLeft, false);
+        const auto noteCol = fl > 0.06f ? stui::ball (frame.flashVoice[(size_t) i]).withAlpha (0.55f + 0.45f * fl)
+                                        : stui::ink().withAlpha (0.85f);
+        stui::drawSnappedLine (g, juce::MidiMessage::getMidiNoteName (frame.pitch[(size_t) i], true, true, 4),
+                               stui::mono (15.0f * unit), noteCol,
+                               juce::Rectangle<float> ((float) x0 + 24.0f * unit, (float) y,
+                                                       70.0f * unit, 18.0f),
+                               juce::Justification::centredLeft);
     }
 }
 
@@ -876,6 +1106,14 @@ void StageView::paint (juce::Graphics& g)
     cy = b.getCentreY();
     radius = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 10.0f;
 
+    //  The plate is sized from the disc, not from a constant: the same editor
+    //  runs on an iPad mini and a 13" Pro. A fixed 178 x 288 sheet would cover
+    //  half the strings once the disc is small.
+    //  Keeping this branch-free is what preserves the iPad sheet's look.
+    const float pw = juce::jlimit (132.0f, 196.0f, radius * 0.55f);
+    const float ph = juce::jlimit (198.0f, 300.0f, radius * 0.94f);
+    plateRect = { cx - radius * 0.86f, cy - ph * 0.5f, pw, ph };
+
     // hub
     g.setColour (stui::card());
     g.fillEllipse (cx - radius * 0.052f, cy - radius * 0.052f, radius * 0.104f, radius * 0.104f);
@@ -888,24 +1126,207 @@ void StageView::paint (juce::Graphics& g)
 
     // rim
     g.setColour (stui::ink());
-    g.drawEllipse (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, 7.0f);
+    g.drawEllipse (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f,
+                   stui::touchScale() > 1.0f ? 6.0f : 7.0f);
 
-    // the chord plate is a label pasted onto the drawing: it needs a paper
-    // ground, otherwise the strings run straight through the type
+    //  The chord plate belongs on the instrument: it is the reading of the
+    //  strings the ball is crossing, so it sits on the plate on iPad too, as
+    //  it does on the desktop sheet. It is painted before the balls so the
+    //  balls stay on top, and the paper ground keeps the strings off the type.
     {
-        const juce::Rectangle<float> plate (cx - radius * 0.86f, cy - radius * 0.50f, 178.0f, 288.0f);
         g.setColour (stui::card());
-        g.fillRect (plate);
+        g.fillRect (plateRect);
         g.setColour (stui::hair());
-        g.drawRect (plate, 1.0f);
+        g.drawRect (plateRect, 1.0f);
+
+        paintChordPlate (g);
     }
 
     paintBalls (g, { cx, cy }, radius);
-    paintChordPlate (g);
+
+    //  A finger needs to know it landed. The halo is drawn last so it sits
+    //  above the plate, and it is deliberately thin: this instrument is about
+    //  the strings, not about the cursor.
+    if (touching)
+    {
+        const float hr = juce::jmax (26.0f, radius * 0.055f);
+        g.setColour (stui::ink().withAlpha (0.55f));
+        g.drawEllipse (touchPt.x - hr, touchPt.y - hr, hr * 2.0f, hr * 2.0f, 1.2f);
+        g.setColour (stui::ink3().withAlpha (0.30f));
+        g.drawEllipse (touchPt.x - hr * 0.45f, touchPt.y - hr * 0.45f,
+                       hr * 0.9f, hr * 0.9f, 1.0f);
+    }
 }
 
 //==============================================================================
-VoiceCard::VoiceCard (StringTheoryProcessor& p, int voiceIndex)
+//  Touch play
+//
+//  The plate is a real surface here: a finger on a string plucks it, a finger
+//  on a ball drags it. Both answer at once -- no quantise, no waiting for the
+//  transport. This is the difference between a port and an iPad instrument.
+//==============================================================================
+StageView::Hit StageView::hitTest (juce::Point<float> local) const
+{
+    auto b = getLocalBounds().toFloat();
+    const float rad = juce::jmax (1.0f, juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 10.0f);
+    const float ccy = b.getCentreY();
+    const float ccx = b.getCentreX();
+
+    Hit h;
+    h.n = { (local.x - ccx) / rad, (local.y - ccy) / rad };
+    h.r = std::sqrt (h.n.x * h.n.x + h.n.y * h.n.y);
+    h.angle = std::atan2 (h.n.y, h.n.x);
+    h.inside = h.r <= 1.02f;
+    return h;
+}
+
+int StageView::ballUnder (const Hit& h) const
+{
+    if (! h.inside) return -1;
+
+    const juce::SpinLock::ScopedTryLockType sl (proc.world.lock);
+    if (! sl.isLocked()) return -1;
+
+    //  A ball is ~2 % of the plate across; a fingertip is far wider than that.
+    //  The grab radius is deliberately generous, otherwise the gesture is a
+    //  test of aim rather than an instrument.
+    float best = 0.115f;
+    int   found = -1;
+    for (int i = 1; i < proc.world.voiceCount; ++i)
+    {
+        const auto& b = proc.world.balls[(size_t) i];
+        if (! b.active || b.chordVoice) continue;
+        const float dx = (float) b.x - h.n.x, dy = (float) b.y - h.n.y;
+        const float d = std::sqrt (dx * dx + dy * dy);
+        if (d < best) { best = d; found = i; }
+    }
+    return found;
+}
+
+int StageView::voiceNearest (float angle) const
+{
+    const juce::SpinLock::ScopedTryLockType sl (proc.world.lock);
+    if (! sl.isLocked()) return 1;
+
+    int   found = 1;
+    float best = 1.0e9f;
+    for (int i = 1; i < proc.world.voiceCount; ++i)
+    {
+        const auto& b = proc.world.balls[(size_t) i];
+        if (! b.active || b.chordVoice) continue;
+        float d = std::atan2 ((float) b.y, (float) b.x) - angle;
+        while (d >  juce::MathConstants<float>::pi) d -= juce::MathConstants<float>::twoPi;
+        while (d < -juce::MathConstants<float>::pi) d += juce::MathConstants<float>::twoPi;
+        if (std::abs (d) < best) { best = std::abs (d); found = i; }
+    }
+    return found;
+}
+
+void StageView::pluckAt (const Hit& h)
+{
+    if (! h.inside) return;
+
+    //  Nearest string, and how far the finger is from it: dead on the line is
+    //  a full pluck, a finger's width away is a light one. Anything further
+    //  than that still speaks, quietly -- aiming at six thin rings with a
+    //  fingertip is not a reasonable thing to ask.
+    int   idx  = 0;
+    float best = 1.0e9f;
+    for (int k = 0; k < st::kNumStrings; ++k)
+    {
+        const float d = std::abs (h.r - st::kStringR[k]);
+        if (d < best) { best = d; idx = k; }
+    }
+
+    const float near = juce::jlimit (0.0f, 1.0f, 1.0f - best / 0.16f);
+    const float amp  = 0.30f + 0.42f * near;
+
+    proc.world.requestPluck (idx, h.angle, amp, voiceNearest (h.angle));
+    lastPluckString = idx;
+}
+
+void StageView::mouseDown (const juce::MouseEvent& e)
+{
+    //  One finger only. A second contact is ignored instead of being treated
+    //  as a fresh pluck or a new ball grab -- the instrument has a single
+    //  gesture at a time and never asks for a pinch or a two-finger trick.
+    if (touching) return;
+
+    touching = true;
+    touchPt  = e.position;
+    dragFrom = e.position;
+    dragTime = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    const auto h = hitTest (e.position);
+    dragVoice = ballUnder (h);
+
+    if (dragVoice < 0 && h.inside)
+        pluckAt (h);
+
+    repaint();
+}
+
+void StageView::mouseDrag (const juce::MouseEvent& e)
+{
+    touchPt = e.position;
+    const auto h = hitTest (e.position);
+
+    if (dragVoice >= 0)
+    {
+        proc.world.moveBallTo (dragVoice, h.n.x, h.n.y);
+    }
+    else if (h.inside)
+    {
+        //  Sliding across the plate plays it like a glissando. A pluck fires
+        //  only when the finger reaches a string it was not already on, so a
+        //  drag does not machine-gun one ring.
+        int idx = 0;
+        float best = 1.0e9f;
+        for (int k = 0; k < st::kNumStrings; ++k)
+        {
+            const float d = std::abs (h.r - st::kStringR[k]);
+            if (d < best) { best = d; idx = k; }
+        }
+        if (best < 0.055f && idx != lastPluckString)
+            pluckAt (h);
+    }
+
+    repaint();
+}
+
+void StageView::mouseUp (const juce::MouseEvent& e)
+{
+    if (dragVoice >= 0)
+    {
+        const auto h = hitTest (e.position);
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        const double dt  = juce::jmax (0.008, now - dragTime);
+
+        const float vx = (h.n.x - hitTest (dragFrom).n.x) / (float) dt;
+        const float vy = (h.n.y - hitTest (dragFrom).n.y) / (float) dt;
+        proc.world.aimBall (dragVoice, vx, vy);
+
+        dragVoice = -1;
+    }
+
+    touching = false;
+    lastPluckString = -1;
+    repaint();
+}
+
+void StageView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    //  Two quick taps on the hub toggle the compact layout's enlarged disc.
+    //  Each tap still plucks as usual (mouseDown already did that), so the
+    //  instrument never feels unresponsive; the double-tap just adds a layer.
+    //  On tablet no handler is assigned, so this is a harmless no-op.
+    if (! onHubDoubleClick) return;
+    const auto h = hitTest (e.position);
+    if (h.inside && h.r < 0.16f) onHubDoubleClick();
+}
+
+//==============================================================================
+VoiceCard::VoiceCard (StringTheoryModel& p, int voiceIndex)
     : proc (p), index (voiceIndex)
 {
     juce::StringArray octs { "-2", "-1", "0", "+1", "+2" };
@@ -1020,9 +1441,18 @@ void VoiceCard::resized()
     b.removeFromRight (12);
     b.removeFromTop (6);
 
+    //  Landscape cards are full-width and a little taller. Spend the extra
+    //  height on the three bands instead of leaving a dead strip at the foot;
+    //  portrait cards stay at their native 96 pt and take none of it.
+    const bool wide = getWidth() > 560;
+    const int extra = juce::jmax (0, getHeight() - 96);
+    const int bandA = 26 + extra / 3;
+    const int bandB = 26 + (extra - extra / 3) / 2;
+    const int bandC = getHeight() - 6 - bandA - bandB - 8;
+
     // band A -- identity + patch. The patch is the headline of a voice now, so
     // it gets the full remaining width instead of a caption in a global row
-    auto a = b.removeFromTop (26);
+    auto a = b.removeFromTop (bandA);
     //  "V1" is painted, not a control. The chord voice needs room for a second
     //  word beside it -- a card that never draws a ball has to say what it is.
     a.removeFromLeft (chordVoice ? 62 : 22);
@@ -1034,7 +1464,7 @@ void VoiceCard::resized()
     // band B -- the three performance strips, stacked so every track keeps a
     // usable length. 26 px is the narrowest height at which ParamStrip still
     // prints its caption on a line of its own.
-    auto s = b.removeFromTop (26);
+    auto s = b.removeFromTop (bandB);
     constexpr int gap = 12;
     const int w = s.getWidth();
     // the rate cell shares its slot with the R toggle: random-rate arming sits
@@ -1068,10 +1498,10 @@ void VoiceCard::resized()
     b.removeFromTop (4);
 
     // band C -- plumbing: register, channel, chord follow, mute / solo / delete
-    auto c = b.removeFromTop (24);
-    octaveBox.setBounds (c.removeFromLeft (88));
+    auto c = b.removeFromTop (bandC);
+    octaveBox.setBounds (c.removeFromLeft (wide ? 104 : 88));
     c.removeFromLeft (8);
-    channelBox.setBounds (c.removeFromLeft (112));
+    channelBox.setBounds (c.removeFromLeft (wide ? 150 : 112));
     c.removeFromLeft (8);
 
     if (chordVoice)
@@ -1084,13 +1514,28 @@ void VoiceCard::resized()
         return;
     }
 
-    chordButton.setBounds (c.removeFromLeft (46));
+    chordButton.setBounds (c.removeFromLeft (wide ? 72 : 46));
     c.removeFromLeft (8);
+
+    //  On a full-width card the three status buttons belong at the far edge,
+    //  not bunched against CHORD with 300 pt of empty paper after them.
+    if (wide)
+    {
+        //  Strip from the right edge in reverse reading order so the row reads
+        //  M - S - X left to right, with the destructive action last.
+        delButton.setBounds (c.removeFromRight (20));
+        c.removeFromRight (6);
+        soloButton.setBounds (c.removeFromRight (20));
+        c.removeFromRight (6);
+        muteButton.setBounds (c.removeFromRight (20));
+        return;
+    }
+
     muteButton.setBounds (c.removeFromLeft (20));
     c.removeFromLeft (6);
     soloButton.setBounds (c.removeFromLeft (20));
     c.removeFromLeft (6);
-    delButton.setBounds (c.removeFromLeft (18));
+    delButton.setBounds (c.removeFromLeft (20));
 }
 
 void VoiceCard::paint (juce::Graphics& g)
@@ -1161,32 +1606,44 @@ void VoiceCard::mouseEnter (const juce::MouseEvent&) { hover = true;  repaint();
 void VoiceCard::mouseExit  (const juce::MouseEvent&) { hover = false; repaint(); }
 
 //==============================================================================
-StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
-    : juce::AudioProcessorEditor (&p), proc (p), stage (p)
-{
-    setLookAndFeel (&plateLaf());
-    setResizable (false, false);
-    setWantsKeyboardFocus (true);
+#if ST_HAS_DESKTOP_EDITOR
+#include <juce_audio_devices/juce_audio_devices.h>
 
-    addAndMakeVisible (stage);
-    addAndMakeVisible (bpmBox);
-    addAndMakeVisible (playButton);
-    addAndMakeVisible (syncButton);
-    addAndMakeVisible (progressionBox);
-    addAndMakeVisible (paceBox);
-    addAndMakeVisible (retuneButton);
-    addAndMakeVisible (retuneBarsBox);
-    addAndMakeVisible (tensionStrip);
-    addAndMakeVisible (reverbStrip);
-    addAndMakeVisible (delayStrip);
-    addAndMakeVisible (fbStrip);
-    addAndMakeVisible (outStrip);
-    addAndMakeVisible (divStrip);
-    addAndMakeVisible (internalButton);
-    addAndMakeVisible (midiOutBox);
-    addAndMakeVisible (addButton);
-    addAndMakeVisible (pageUpButton);
-    addAndMakeVisible (pageDownButton);
+StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
+    : juce::AudioProcessorEditor (static_cast<juce::AudioProcessor*> (p.pluginWrapper)), proc (p), stage (p)
+{
+    stui::setTouchScale (1.0f);   // desktop keeps the pointer-size type
+
+    setLookAndFeel (&plateLaf());
+    //  Hosts show a resize grip and we keep the canvas at one uniform scale.
+    //  The constrainer locks the aspect ratio so a drag can never distort the
+    //  dial; updateConstrainer() refreshes it whenever the layout changes.
+    setResizable (true, true);
+    setWantsKeyboardFocus (true);
+    updateConstrainer();
+
+    addAndMakeVisible (content);
+    content.addAndMakeVisible (stage);
+    content.addAndMakeVisible (bpmBox);
+    content.addAndMakeVisible (playButton);
+    content.addAndMakeVisible (syncButton);
+    content.addAndMakeVisible (progressionBox);
+    content.addAndMakeVisible (paceBox);
+    content.addAndMakeVisible (retuneButton);
+    content.addAndMakeVisible (retuneBarsBox);
+    content.addAndMakeVisible (tensionStrip);
+    content.addAndMakeVisible (reverbStrip);
+    content.addAndMakeVisible (delayStrip);
+    content.addAndMakeVisible (fbStrip);
+    content.addAndMakeVisible (outStrip);
+    content.addAndMakeVisible (divStrip);
+    content.addAndMakeVisible (internalButton);
+    content.addAndMakeVisible (midiOutBox);
+    content.addAndMakeVisible (zoomBox);
+    content.addAndMakeVisible (fullButton);
+    content.addAndMakeVisible (addButton);
+    content.addAndMakeVisible (pageUpButton);
+    content.addAndMakeVisible (pageDownButton);
 
     midiOutBox.setCaption ("MIDI OUT");
     midiOutBox.menuBuilder = [this] (juce::StringArray& items, juce::StringArray& ids, int& sel)
@@ -1211,6 +1668,10 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
         return juce::String (p[(size_t) i].family);
     };
 
+    //  Zoom presets. "100%" restores the native canvas; the smaller steps let
+    //  a tall portrait sheet fit a short DAW window without dragging.
+    zoomBox.setItems ({ "100%", "50%", "40%", "30%", "20%", "10%" }, {}, 0);
+
     // RETUNE: re-deal the six chord tones across the strings. EVERY decides how
     // often the deal is repeated -- HOLD means only on the button.
     retuneBarsBox.setItems ({ "HOLD", "2 BAR", "4 BAR", "8 BAR", "16 BAR" }, {}, 0);
@@ -1230,6 +1691,26 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
     pageDownButton.setGlyph (MiniButton::Glyph::down);
     pageUpButton.setCompact (true);
     pageDownButton.setCompact (true);
+
+    //  Row-grid alignment: the transport/effect rows mix buttons with framed
+    //  boxes. Without flushFace the button plate inset 3 pt while ChoiceBox
+    //  and ParamStrip draw to the exact bounds, so the row read as ragged --
+    //  short boxes, uneven gaps. Flush plates share the neighbours' edges.
+    playButton.setFlushFace (true);
+    syncButton.setFlushFace (true);
+    retuneButton.setFlushFace (true);
+    internalButton.setFlushFace (true);   // SYNTH in the effects row
+    fullButton.setFlushFace (true);       // LANDSCAPE beside MIDI OUT
+    addButton.setFlushFace (true);
+    pageUpButton.setFlushFace (true);
+    pageDownButton.setFlushFace (true);
+
+    //  One plain plate button swaps between the two fixed layouts. Its label
+    //  always names the view you would get by clicking it: LANDSCAPE in the
+    //  standard portrait window, PORTRAIT once the wide view is showing.
+    fullButton.setCompact (true);
+    fullButton.setOn (false);
+    fullButton.setText ("LANDSCAPE");
 
     // --- callbacks -----------------------------------------------------------
     bpmBox.onChange = [this] (double v) { proc.world.bpm.store (v); };
@@ -1270,6 +1751,23 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
     pageUpButton.onClick   = [this] { setPage (page - 1); };
     pageDownButton.onClick = [this] { setPage (page + 1); };
 
+    fullButton.onClick = [this] { setFullView (! landscape); };
+
+    zoomBox.onChange = [this]
+    {
+        //  Percentages are measured against the native canvas, not the current
+        //  window, so picking 30% always lands on the same size.
+        static const double steps[] = { 1.0, 0.5, 0.4, 0.3, 0.2, 0.1 };
+        const int i = juce::jlimit (0, 5, zoomBox.getSelectedIndex());
+        const int designW = landscape ? stui::kLandW : 800;
+        const int designH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
+                                      : contentBottom() + stui::kTopShift;
+        setSize (juce::roundToInt ((double) designW * steps[i]),
+                 juce::roundToInt ((double) designH * steps[i]));
+        updateConstrainer();
+        repaint();
+    };
+
     midiOutBox.onChange = [this]
     {
         proc.setMidiRoute (midiOutBox.getSelectedId());
@@ -1286,7 +1784,7 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
             setPage (juce::jmin (page, juce::jmax (0, (proc.voiceCount() - 1) / st::kVoicePage)));
             rebuildPager();
         };
-        addAndMakeVisible (c);
+        content.addAndMakeVisible (c);
         c->setVisible (false);
     }
 
@@ -1301,7 +1799,7 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryProcessor& p)
     divStrip.setValue ((double) proc.delayDiv.load());
     tensionStrip.setValue (proc.world.tension.load() * 100.0);
 
-    setSize (800, contentBottom());
+    applyCanvasSize();
     rebuildPager();
     setPage (0);
     refreshAll();
@@ -1324,6 +1822,36 @@ int StringTheoryEditor::contentBottom() const
            - stui::kCardGapY + stui::kCardBotPad;
 }
 
+//  Native size of the current layout. The host window may be any size; the
+//  canvas is fitted into it with one uniform scale in resized().
+static juce::Rectangle<int> designBounds (bool landscape, int designH)
+{
+    return { 0, 0, landscape ? stui::kLandW : 800, designH };
+}
+
+void StringTheoryEditor::updateConstrainer()
+{
+    const int designH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
+                                  : contentBottom() + stui::kTopShift;
+    const int designW = landscape ? stui::kLandW : 800;
+
+    if (auto* c = getConstrainer())
+    {
+        //  One scale for both axes: a drag can resize but never distort the dial.
+        c->setFixedAspectRatio ((double) designW / (double) designH);
+        c->setSizeLimits (designW / 3, designH / 3, designW * 2, designH * 2);
+    }
+}
+
+void StringTheoryEditor::applyCanvasSize()
+{
+    const int designH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
+                                  : contentBottom() + stui::kTopShift;
+    const int designW = landscape ? stui::kLandW : 800;
+    setSize (designW, designH);
+    updateConstrainer();
+}
+
 void StringTheoryEditor::rebuildPager()
 {
     const int voices = proc.voiceCount();
@@ -1332,8 +1860,17 @@ void StringTheoryEditor::rebuildPager()
 
     addButton.setEnabled (voices < st::kMaxVoices);
     resized();
-    const int wantH = contentBottom();
-    if (getHeight() != wantH) setSize (800, wantH);
+    if (! landscape)
+    {
+        //  A voice count change alters the canvas height. Keep whatever scale
+        //  the user has dragged to instead of snapping the window back to 1:1.
+        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * canvasScale);
+        if (getHeight() != wantH)
+        {
+            updateConstrainer();
+            setSize (juce::roundToInt (800.0f * canvasScale), wantH);
+        }
+    }
     repaint();
 }
 
@@ -1357,8 +1894,15 @@ void StringTheoryEditor::setPage (int p)
 
     pageFade = 0.0f;                     // cards fade in on the new page
     resized();
-    const int wantH = contentBottom();
-    if (getHeight() != wantH) setSize (800, wantH);
+    if (! landscape)
+    {
+        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * canvasScale);
+        if (getHeight() != wantH)
+        {
+            updateConstrainer();
+            setSize (juce::roundToInt (800.0f * canvasScale), wantH);
+        }
+    }
     repaint();
 }
 
@@ -1436,12 +1980,7 @@ void StringTheoryEditor::buildMidiMenu (juce::StringArray& items, juce::StringAr
     items.add ("OFF");      ids.add ("OFF");
     items.add ("HOST BUS"); ids.add ("HOST");
 
-    for (auto& d : juce::MidiOutput::getAvailableDevices())
-    {
-        if (d.identifier == "OFF" || d.identifier == "HOST") continue;
-        items.add (d.name);
-        ids.add (d.identifier);
-    }
+    proc.enumerateMidiPorts (items, ids);
 
     selected = juce::jmax (0, ids.indexOf (proc.getMidiRoute()));
 }
@@ -1474,28 +2013,56 @@ bool StringTheoryEditor::keyPressed (const juce::KeyPress& key)
         refreshAll();
         return true;
     }
+    if (key == juce::KeyPress::escapeKey && landscape)
+    {
+        setFullView (false);
+        return true;
+    }
     return false;
+}
+
+void StringTheoryEditor::setFullView (bool on)
+{
+    if (landscape == on) return;
+    landscape = on;
+    fullButton.setOn (on);
+    fullButton.setText (on ? "PORTRAIT" : "LANDSCAPE");
+
+    //  Two fixed canvases, no system full-screen. In a DAW the host owns the
+    //  window, so asking it to go full-screen would hijack the DAW; we only
+    //  resize this editor to the other layout, keeping the user's zoom.
+    const float keepScale = canvasScale;
+    const int newW = landscape ? stui::kLandW : 800;
+    const int newH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
+                               : contentBottom() + stui::kTopShift;
+    updateConstrainer();
+    setSize (juce::roundToInt ((float) newW * keepScale),
+             juce::roundToInt ((float) newH * keepScale));
+
+    repaint();
 }
 
 void StringTheoryEditor::paint (juce::Graphics& g)
 {
-    // publish the window's scale before anything measures type: children are
-    // painted after their parent, so every font factory used below (and in
-    // every child) sees a scale that is already correct.
-    //
-    // Component::getDesktopScaleFactor() is NOT the value we need -- it only
-    // mirrors the global scale factor, which stays at 1.0 unless someone sets
-    // it. The renderer actually scales by the peer's platform factor
-    // (AffineTransform::scale (peer->getPlatformScaleFactor())), so that is
-    // the number the glyph rasteriser multiplies the font height by.
-    auto s = 1.0f;
+    //  Publish the effective scale before anything measures type: children are
+    //  painted after their parent, so every font factory sees the same scale.
+    //  The canvas scale is folded in so snapFontSize() snaps to whole physical
+    //  pixels at the ACTUAL drawn size -- otherwise a zoomed-out caption lands
+    //  between pixels and reads soft.
+    auto platform = 1.0f;
     if (auto* p = getPeer())
-        s = (float) p->getPlatformScaleFactor();
-    stui::setUiScale (s);
+        platform = (float) p->getPlatformScaleFactor();
+    stui::setUiScale (platform * canvasScale);
 
     g.fillAll (stui::paper());
 
-    // title block
+    //  Paper fills the whole editor. The sheet is drawn in native canvas
+    //  coordinates through the same transform the children use in resized(),
+    //  so rules and title land exactly on the scaled controls. The extra
+    //  translation matches the top inset baked into the content bounds.
+    g.addTransform (juce::AffineTransform::translation (0.0f, (float) stui::kTopShift)
+                        .followedBy (canvasTransform()));
+
     g.setColour (stui::ink());
     g.setFont (stui::serif (31.0f).withExtraKerningFactor (0.22f));
     g.drawText ("STRING THEORY", 30, 8, 460, 40, juce::Justification::centredLeft, false);
@@ -1504,28 +2071,81 @@ void StringTheoryEditor::paint (juce::Graphics& g)
                     juce::Justification::centredLeft, 9.0f, 0.26f);
 
     g.setColour (stui::hair());
-    g.fillRect (stui::kMargin, 66, stui::kContentW, 1);
+    if (landscape)
+    {
+        g.fillRect (stui::kMargin, 66, stui::kLandW - 2 * stui::kMargin, 1);
+        //  One sheet, one divider. The circle owns the left half; the tab and
+        //  divider start at the same y so the two columns read as one grid.
+        g.fillRect (stui::kLandRightX - 14, 84, 1, stui::kLandStage);
 
-    // section rules
-    g.setColour (stui::hairSoft());
-    g.fillRect (stui::kMargin, stui::kRuleY, stui::kContentW, 1);
+        //  Same rhythm as the right column: one gutter below the header row,
+        //  with the rule under the caption and the cards one gutter below that.
+        const int voicesY = 84 + 2 * (stui::kRowH + stui::kGutter);
+        g.setColour (stui::hairSoft());
+        g.fillRect (stui::kLandRightX, voicesY + 16, stui::kLandRightW, 1);
+        stui::drawCaps (g, "VOICES  " + juce::String (proc.voiceCount()),
+                        { stui::kLandRightX, voicesY, 300, 14 }, stui::ink3(),
+                        juce::Justification::centredLeft, 9.4f, 0.18f);
+    }
+    else
+    {
+        g.fillRect (stui::kMargin, 66, stui::kContentW, 1);
+        g.setColour (stui::hairSoft());
+        g.fillRect (stui::kMargin, stui::kRuleY, stui::kContentW, 1);
+        stui::drawCaps (g, "VOICES  " + juce::String (proc.voiceCount()),
+                        { stui::kMargin, stui::kHeadY + 2, 200, 20 }, stui::ink3(),
+                        juce::Justification::centredLeft, 9.4f, 0.18f);
+    }
+}
 
-    stui::drawCaps (g, "VOICES  " + juce::String (proc.voiceCount()),
-                    { stui::kMargin, stui::kHeadY + 2, 200, 20 }, stui::ink3(),
-                    juce::Justification::centredLeft, 9.4f, 0.18f);
+juce::AffineTransform StringTheoryEditor::canvasTransform() const
+{
+    //  Fit the fixed design canvas into the host window with ONE uniform
+    //  scale, centred. JUCE applies the component transform to mouse hit-
+    //  testing as well, so every control keeps working at any zoom.
+    return juce::AffineTransform::scale (canvasScale)
+                                .translated ((float) canvasX, (float) canvasY);
 }
 
 void StringTheoryEditor::resized()
+{
+    const int designW = landscape ? stui::kLandW : 800;
+    const int innerH  = landscape ? stui::kLandH : contentBottom();
+    const int designH = innerH + stui::kTopShift
+                      + (landscape ? stui::kLandBottomAdj : 0);
+
+    //  min() letterboxes when a host ignores the aspect-ratio constrainer.
+    canvasScale = juce::jmin ((float) getWidth()  / (float) designW,
+                              (float) getHeight() / (float) designH);
+    canvasScale = juce::jmax (0.05f, canvasScale);
+    const float scaledW = designW * canvasScale;
+    const float scaledH = designH * canvasScale;
+    canvasX = juce::roundToInt ((getWidth()  - scaledW) * 0.5f);
+    canvasY = juce::roundToInt ((getHeight() - scaledH) * 0.5f);
+
+    //  Children keep native design coordinates (already including the top
+    //  inset); the component transform does the zoom and the centring.
+    content.setBounds (0, stui::kTopShift, designW, innerH);
+    content.setTransform (canvasTransform());
+
+    if (landscape) layoutLandscape();
+    else           layoutPortrait();
+
+    //  Keep the zoom readout honest after a host-driven resize or a drag:
+    //  show the actual scale, not the preset that was last picked.
+    zoomBox.displayOf = [this] (const juce::String&)
+    {
+        return juce::String (juce::jmax (1, juce::roundToInt (canvasScale * 100.0f))) + "%";
+    };
+}
+
+void StringTheoryEditor::layoutPortrait()
 {
     const int M = stui::kMargin;
     const int W = stui::kContentW;
 
     stage.setBounds (M, stui::kStageY, W, stui::kStageH);
 
-    // row 1 -- tempo / transport / progression / tension
-    //  tempo | transport | progression | PACE | RETUNE | EVERY | tension
-    //  (progression and tension give up width to the harmonic-rhythm control
-    //   and the two string controls)
     bpmBox.setBounds (M, stui::kRow1Y, 60, stui::kRowH);
     playButton.setBounds (98, stui::kRow1Y, 56, stui::kRowH);
     syncButton.setBounds (162, stui::kRow1Y, 52, stui::kRowH);
@@ -1535,7 +2155,6 @@ void StringTheoryEditor::resized()
     retuneBarsBox.setBounds (554, stui::kRow1Y, 88, stui::kRowH);
     tensionStrip.setBounds (650, stui::kRow1Y, 120, stui::kRowH);
 
-    // row 2 -- effects, six equal cells
     int x = M;
     const int fxW[6] = { 116, 116, 116, 116, 116, 120 };
     juce::Component* fx[6] = { &reverbStrip, &delayStrip, &fbStrip, &divStrip, &outStrip, &internalButton };
@@ -1545,7 +2164,6 @@ void StringTheoryEditor::resized()
         x += fxW[i] + stui::kGutter;
     }
 
-    // voice grid
     const int cardW = 364, cardH = stui::kCardH, gapX = 12, gapY = stui::kCardGapY;
     if (cards[0] != nullptr)
     {
@@ -1559,10 +2177,81 @@ void StringTheoryEditor::resized()
         }
     }
 
-    // voices header: page indicator, pager, add
     addButton.setBounds (M + W - 132, stui::kHeadY - 2, 132, 22);
     pageDownButton.setBounds (M + W - 132 - 12 - 22, stui::kHeadY - 1, 22, 20);
     pageUpButton.setBounds (M + W - 132 - 12 - 22 - 6 - 22, stui::kHeadY - 1, 22, 20);
 
-    midiOutBox.setBounds (M + W - 190, 10, 190, 48);
+    //  Header row: three boxes of one height, one gutter apart, right-aligned.
+    const int hx = M + W;
+    midiOutBox.setBounds (hx - 190, 10, 190, stui::kRowH + 2);
+    zoomBox.setBounds (hx - 190 - 8 - 80, 10, 80, stui::kRowH + 2);
+    fullButton.setBounds (hx - 190 - 8 - 80 - 8 - 108, 10, 108, stui::kRowH + 2);
 }
+
+void StringTheoryEditor::layoutLandscape()
+{
+    const int gap = stui::kGutter;
+    const int rx  = stui::kLandRightX;
+    const int rw  = stui::kLandRightW;
+    const int right = rx + rw;
+
+    //  Left column: one square stage, top-aligned with the right column's
+    //  first control row and the vertical divider.
+    stage.setBounds (stui::kMargin, 84, stui::kLandStage, stui::kLandStage);
+
+    //  Header band: the two toggles sit on the same baseline as the title.
+    //  Header row: three boxes of one height, one gutter apart, right-aligned.
+    midiOutBox.setBounds (right - 190, 10, 190, stui::kRowH + 2);
+    zoomBox.setBounds (right - 190 - gap - 80, 10, 80, stui::kRowH + 2);
+    fullButton.setBounds (right - 190 - gap - 80 - gap - 108, 10, 108, stui::kRowH + 2);
+
+    //  Right column, row 1: tempo / transport / harmony / tension. The widths
+    //  are chosen to end exactly on the column's right edge (730 pt).
+    int x = rx;
+    const int tw[8] = { 60, 56, 52, 140, 80, 80, 88, 118 };
+    juce::Component* row1[8] = { &bpmBox, &playButton, &syncButton, &progressionBox,
+                                 &paceBox, &retuneButton, &retuneBarsBox, &tensionStrip };
+    for (int i = 0; i < 8; ++i)
+    {
+        row1[i]->setBounds (x, 84, tw[i], stui::kRowH);
+        x += tw[i] + gap;
+    }
+
+    //  Row 2: six effects cells, evenly spread across the same column. The
+    //  vertical gap matches the column gutter, so both rows read as one grid.
+    x = rx;
+    const int fw = (rw - 5 * gap) / 6;
+    juce::Component* fx[6] = { &reverbStrip, &delayStrip, &fbStrip, &divStrip, &outStrip, &internalButton };
+    const int row2Y = 84 + stui::kRowH + gap;
+    for (int i = 0; i < 6; ++i)
+    {
+        fx[i]->setBounds (x, row2Y, fw, stui::kRowH);
+        x += fw + gap;
+    }
+
+    //  Row 3: the voice-page controls share the VOICES header line. One gutter
+    //  below row 2 keeps the whole right column on a single rhythm.
+    const int headY = row2Y + stui::kRowH + gap;
+    addButton.setBounds (right - 132, headY, 132, 24);
+    pageDownButton.setBounds (right - 132 - 12 - 22, headY + 1, 22, 22);
+    pageUpButton.setBounds (right - 132 - 12 - 22 - 6 - 22, headY + 1, 22, 22);
+
+    //  Four voices in one column: each card spans the whole panel, so all
+    //  three bands keep their native type size and nothing is squeezed.
+    //  Cards fill from under the VOICES rule down to the dial's bottom edge.
+    if (cards[0] != nullptr)
+    {
+        const int voicesY = 84 + 2 * (stui::kRowH + stui::kGutter);
+        const int y0 = voicesY + 24;
+        const int cardGap = (84 + stui::kLandStage - y0 - stui::kLandCardH * 4) / 3;
+        for (int i = 0; i < st::kMaxVoices; ++i)
+        {
+            const int local = i % st::kVoicePage;
+            cards[(size_t) i]->setBounds (rx,
+                                          y0 + local * (stui::kLandCardH + cardGap),
+                                          rw, stui::kLandCardH);
+        }
+    }
+}
+
+#endif  // ST_HAS_DESKTOP_EDITOR

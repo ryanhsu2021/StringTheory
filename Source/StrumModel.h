@@ -620,6 +620,72 @@ namespace st
                              std::memory_order_relaxed);
         }
 
+        //----------------------------------------------------------------------
+        //  Touch play
+        //
+        //  A finger is not a ball. It does not travel at the model's speed, it
+        //  must answer on the sample it lands on, and it must not be dragged
+        //  onto the quantise grid -- a touch the player hears 40 ms later reads
+        //  as a broken instrument. So a touch is queued from the message
+        //  thread under the same spin lock the audio thread already takes, and
+        //  drained at the top of update() with sampleOffset 0.
+        //----------------------------------------------------------------------
+        struct TouchPluck
+        {
+            int   stringIdx = 0;
+            float angle     = 0.0f;
+            float amp       = 0.55f;
+            int   voice     = 1;
+        };
+
+        void requestPluck (int stringIdx, float angle, float amp, int voice = 1)
+        {
+            const juce::SpinLock::ScopedLockType sl (lock);
+            if (touchPluckCount >= (int) touchPlucks.size()) return;
+
+            TouchPluck tp;
+            tp.stringIdx = juce::jlimit (0, kNumStrings - 1, stringIdx);
+            tp.angle     = angle;
+            tp.amp       = juce::jlimit (0.05f, 1.0f, amp);
+            tp.voice     = juce::jlimit (0, kMaxVoices - 1, voice);
+            touchPlucks[(size_t) touchPluckCount++] = tp;
+        }
+
+        // Drag a ball with the finger. The model keeps every ball at its own
+        // steady speed, so a drag re-places it; the fling only chooses the new
+        // direction and never rewrites the tempo of the voice.
+        void moveBallTo (int voice, double x, double y)
+        {
+            if (voice < 0 || voice >= kMaxVoices) return;
+            const juce::SpinLock::ScopedLockType sl (lock);
+            auto& b = balls[(size_t) voice];
+            if (! b.active || b.chordVoice) return;
+
+            const double lim = kBoundaryR - kBallR;
+            const double r = std::sqrt (x * x + y * y);
+            if (r > lim) { x *= lim / r; y *= lim / r; }
+
+            b.x = x;
+            b.y = y;
+            b.pulse = juce::jmax (b.pulse, 0.35f);
+        }
+
+        void aimBall (int voice, double vx, double vy)
+        {
+            if (voice < 0 || voice >= kMaxVoices) return;
+            const juce::SpinLock::ScopedLockType sl (lock);
+            auto& b = balls[(size_t) voice];
+            if (! b.active || b.chordVoice) return;
+
+            const double sp = std::sqrt (vx * vx + vy * vy);
+            if (sp < 1.0e-6) return;
+            b.vx = vx / sp * b.speed;
+            b.vy = vy / sp * b.speed;
+        }
+
+        std::array<TouchPluck, 8> touchPlucks { };
+        int touchPluckCount = 0;
+
         StrumWorld() { reset(); }
 
         void prepare (double sr) { sampleRate = sr > 0 ? sr : 48000.0; }
@@ -849,6 +915,43 @@ namespace st
             }
 
             const bool running = playing.load (std::memory_order_relaxed) || hostClock;
+
+            // A touch is honoured whether or not the transport is running --
+            // tapping a string on an instrument does not require pressing
+            // play. It is drained once per block, at offset 0.
+            if (touchPluckCount > 0)
+            {
+                for (int i = 0; i < touchPluckCount; ++i)
+                {
+                    const auto tp = touchPlucks[(size_t) i];
+                    auto& b = balls[(size_t) tp.voice];
+                    if (! b.active || b.chordVoice) continue;
+
+                    pluckWave (tp.stringIdx, tp.angle, tp.amp, tp.voice);
+                    b.pulse = 1.0f;
+                    flash[(size_t) tp.stringIdx]      = 1.0f;
+                    flashVoice[(size_t) tp.stringIdx] = tp.voice;
+
+                    const bool audible = b.gain > 0.001f && ! b.mute
+                                         && (! anySolo || b.solo);
+                    if (! audible || eventCount >= 128) continue;
+
+                    const char* fam = timbreAt (b.timbre).family;
+                    const int role = fam[0] == 'L' ? 0 : (fam[0] == 'H' ? 2 : 1);
+
+                    StrumEvent e;
+                    e.sampleOffset = 0;
+                    e.voice        = tp.voice;
+                    e.stringIdx    = tp.stringIdx;
+                    e.midi         = noteFor (tp.stringIdx, b.octave, b.follow, role);
+                    e.channel      = b.channel;
+                    e.timbre       = b.timbre;
+                    e.velocity     = juce::jlimit (0.22f, 1.0f,
+                                                   tp.amp * juce::jlimit (0.0f, 1.0f, b.gain));
+                    events[eventCount++] = e;      // a finger is never quantised
+                }
+                touchPluckCount = 0;
+            }
 
             // the moment the instrument starts, the chord voice must already be
             // sounding -- waiting for the next chord change reads as broken
