@@ -40,7 +40,7 @@ namespace st
     constexpr int    kNumStrings = 6;
     constexpr int    kMaxVoices  = 12;
     constexpr int    kSectors    = 72;
-    constexpr int    kVoicePage  = 6;          // cards per page in the editor
+    constexpr int    kVoicePage  = 6;          // voices per page, both layouts (portrait 3x2, landscape 2x3)
     constexpr int    kMaxRipples = 96;
     constexpr int    kRipplesPerString = 4;    // keeps the surface legible, not a blur
     constexpr float  kRippleLife = 2.10f;      // seconds a pluck stays visible

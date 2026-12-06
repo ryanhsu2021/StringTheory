@@ -1234,7 +1234,7 @@ void StageView::pluckAt (const Hit& h)
     float best = 1.0e9f;
     for (int k = 0; k < st::kNumStrings; ++k)
     {
-        const float d = std::abs (h.r - st::kStringR[k]);
+        const float d = (float) std::abs ((double) h.r - (double) st::kStringR[k]);
         if (d < best) { best = d; idx = k; }
     }
 
@@ -1441,9 +1441,10 @@ void VoiceCard::resized()
     b.removeFromRight (12);
     b.removeFromTop (6);
 
-    //  Landscape cards are full-width and a little taller. Spend the extra
-    //  height on the three bands instead of leaving a dead strip at the foot;
-    //  portrait cards stay at their native 96 pt and take none of it.
+    //  Landscape cards are a little taller than portrait's 96 pt. Spend the
+    //  extra height on the three bands instead of leaving a dead strip at the
+    //  foot. Both layouts use the same 2-column card width, so the narrow-card
+    //  band layout applies to each and no type size is squeezed.
     const bool wide = getWidth() > 560;
     const int extra = juce::jmax (0, getHeight() - 96);
     const int bandA = 26 + extra / 3;
@@ -1744,7 +1745,7 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
         {
             proc.addVoice();
             rebuildPager();
-            setPage ((proc.voiceCount() - 1) / st::kVoicePage);
+            setPage ((proc.voiceCount() - 1) / perPage());
             repaint();
         }
     };
@@ -1762,9 +1763,11 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
         const int designW = landscape ? stui::kLandW : 800;
         const int designH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
                                       : contentBottom() + stui::kTopShift;
+        //  Widen the constrainer FIRST: a preset above the current limit would
+        //  otherwise be clipped. updateConstrainer() must precede setSize().
+        updateConstrainer();
         setSize (juce::roundToInt ((double) designW * steps[i]),
                  juce::roundToInt ((double) designH * steps[i]));
-        updateConstrainer();
         repaint();
     };
 
@@ -1781,7 +1784,7 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
         c->onDelete = [this] (int idx)
         {
             proc.removeVoice (idx);
-            setPage (juce::jmin (page, juce::jmax (0, (proc.voiceCount() - 1) / st::kVoicePage)));
+            setPage (juce::jmin (page, juce::jmax (0, (proc.voiceCount() - 1) / perPage())));
             rebuildPager();
         };
         content.addAndMakeVisible (c);
@@ -1813,20 +1816,19 @@ StringTheoryEditor::~StringTheoryEditor()
     setLookAndFeel (nullptr);
 }
 
-int StringTheoryEditor::contentBottom() const
+int StringTheoryEditor::perPage() const
 {
-    const int voices = proc.voiceCount();
-    const int vis = juce::jlimit (0, st::kVoicePage, voices - page * st::kVoicePage);
-    const int rows = juce::jmax (1, (vis + 1) / 2);
-    return stui::kCardY + rows * (stui::kCardH + stui::kCardGapY)
-           - stui::kCardGapY + stui::kCardBotPad;
+    return st::kVoicePage;   // portrait 3 rows x 2, landscape 2 cols x 3
 }
 
-//  Native size of the current layout. The host window may be any size; the
-//  canvas is fitted into it with one uniform scale in resized().
-static juce::Rectangle<int> designBounds (bool landscape, int designH)
+int StringTheoryEditor::contentBottom() const
 {
-    return { 0, 0, landscape ? stui::kLandW : 800, designH };
+    //  Size the canvas for a FULL page, not the current page: paging to a
+    //  two-card last page must not shrink the window.
+    const int voices = juce::jmin (proc.voiceCount(), perPage());
+    const int rows = juce::jmax (1, (voices + 1) / 2);
+    return stui::kCardY + rows * (stui::kCardH + stui::kCardGapY)
+           - stui::kCardGapY + stui::kCardBotPad;
 }
 
 void StringTheoryEditor::updateConstrainer()
@@ -1855,20 +1857,24 @@ void StringTheoryEditor::applyCanvasSize()
 void StringTheoryEditor::rebuildPager()
 {
     const int voices = proc.voiceCount();
-    const int pages = juce::jmax (1, (voices + st::kVoicePage - 1) / st::kVoicePage);
+    const int pages = juce::jmax (1, (voices + perPage() - 1) / perPage());
     page = juce::jlimit (0, pages - 1, page);
 
     addButton.setEnabled (voices < st::kMaxVoices);
+
+    //  Sample the scale BEFORE resized() re-measures it against the OLD window.
+    //  Otherwise adding a voice shrinks the canvas scale first, and that
+    //  smaller value is then used to size the taller window (the 92% jump).
+    const float keepScale = canvasScale > 0.0f ? canvasScale : 1.0f;
+
     resized();
     if (! landscape)
     {
-        //  A voice count change alters the canvas height. Keep whatever scale
-        //  the user has dragged to instead of snapping the window back to 1:1.
-        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * canvasScale);
+        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * keepScale);
         if (getHeight() != wantH)
         {
             updateConstrainer();
-            setSize (juce::roundToInt (800.0f * canvasScale), wantH);
+            setSize (juce::roundToInt (800.0f * keepScale), wantH);
         }
     }
     repaint();
@@ -1877,12 +1883,12 @@ void StringTheoryEditor::rebuildPager()
 void StringTheoryEditor::setPage (int p)
 {
     const int voices = proc.voiceCount();
-    const int pages = juce::jmax (1, (voices + st::kVoicePage - 1) / st::kVoicePage);
+    const int pages = juce::jmax (1, (voices + perPage() - 1) / perPage());
     page = juce::jlimit (0, pages - 1, p);
 
     for (int i = 0; i < st::kMaxVoices; ++i)
     {
-        const bool visible = (i >= page * st::kVoicePage) && (i < juce::jmin (voices, (page + 1) * st::kVoicePage));
+        const bool visible = (i >= page * perPage()) && (i < juce::jmin (voices, (page + 1) * perPage()));
         cards[(size_t) i]->setVisible (visible);
     }
 
@@ -1893,14 +1899,18 @@ void StringTheoryEditor::setPage (int p)
     pageDownButton.setEnabled (page < pages - 1);
 
     pageFade = 0.0f;                     // cards fade in on the new page
+
+    //  Same as rebuildPager(): capture before resized() touches canvasScale.
+    const float keepScale = canvasScale > 0.0f ? canvasScale : 1.0f;
+
     resized();
     if (! landscape)
     {
-        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * canvasScale);
+        const int wantH = juce::roundToInt ((float) (contentBottom() + stui::kTopShift) * keepScale);
         if (getHeight() != wantH)
         {
             updateConstrainer();
-            setSize (juce::roundToInt (800.0f * canvasScale), wantH);
+            setSize (juce::roundToInt (800.0f * keepScale), wantH);
         }
     }
     repaint();
@@ -2024,6 +2034,11 @@ bool StringTheoryEditor::keyPressed (const juce::KeyPress& key)
 void StringTheoryEditor::setFullView (bool on)
 {
     if (landscape == on) return;
+
+    //  Anchor the first visible voice, then re-deal for the new layout so no
+    //  voice vanishes when the two layouts have different page capacities.
+    const int anchor = page * perPage();
+
     landscape = on;
     fullButton.setOn (on);
     fullButton.setText (on ? "PORTRAIT" : "LANDSCAPE");
@@ -2039,6 +2054,7 @@ void StringTheoryEditor::setFullView (bool on)
     setSize (juce::roundToInt ((float) newW * keepScale),
              juce::roundToInt ((float) newH * keepScale));
 
+    setPage (anchor / perPage());
     repaint();
 }
 
@@ -2169,7 +2185,7 @@ void StringTheoryEditor::layoutPortrait()
     {
         for (int i = 0; i < st::kMaxVoices; ++i)
         {
-            const int local = i % st::kVoicePage;
+            const int local = i % perPage();
             const int col = local % 2;
             const int row = local / 2;
             cards[(size_t) i]->setBounds (M + col * (cardW + gapX),
@@ -2195,9 +2211,9 @@ void StringTheoryEditor::layoutLandscape()
     const int rw  = stui::kLandRightW;
     const int right = rx + rw;
 
-    //  Left column: one square stage, top-aligned with the right column's
-    //  first control row and the vertical divider.
-    stage.setBounds (stui::kMargin, 84, stui::kLandStage, stui::kLandStage);
+    //  Left column: one square stage, centred in its half so the gutters on
+    //  either side of the divider match (28 pt margin / 28 pt to divider).
+    stage.setBounds (stui::kLandStageX, 84, stui::kLandStage, stui::kLandStage);
 
     //  Header band: the two toggles sit on the same baseline as the title.
     //  Header row: three boxes of one height, one gutter apart, right-aligned.
@@ -2206,9 +2222,9 @@ void StringTheoryEditor::layoutLandscape()
     fullButton.setBounds (right - 190 - gap - 80 - gap - 108, 10, 108, stui::kRowH + 2);
 
     //  Right column, row 1: tempo / transport / harmony / tension. The widths
-    //  are chosen to end exactly on the column's right edge (730 pt).
+    //  plus seven 8 pt gutters fill the 770 pt column exactly.
     int x = rx;
-    const int tw[8] = { 60, 56, 52, 140, 80, 80, 88, 118 };
+    const int tw[8] = { 60, 56, 52, 180, 80, 80, 88, 118 };
     juce::Component* row1[8] = { &bpmBox, &playButton, &syncButton, &progressionBox,
                                  &paceBox, &retuneButton, &retuneBarsBox, &tensionStrip };
     for (int i = 0; i < 8; ++i)
@@ -2236,20 +2252,19 @@ void StringTheoryEditor::layoutLandscape()
     pageDownButton.setBounds (right - 132 - 12 - 22, headY + 1, 22, 22);
     pageUpButton.setBounds (right - 132 - 12 - 22 - 6 - 22, headY + 1, 22, 22);
 
-    //  Four voices in one column: each card spans the whole panel, so all
-    //  three bands keep their native type size and nothing is squeezed.
-    //  Cards fill from under the VOICES rule down to the dial's bottom edge.
+    //  Six voices in a 2 x 3 grid, same page size as portrait. The grid runs
+    //  from under the VOICES rule down to the dial's bottom edge; the last row
+    //  is empty when only four voices exist.
     if (cards[0] != nullptr)
     {
-        const int voicesY = 84 + 2 * (stui::kRowH + stui::kGutter);
-        const int y0 = voicesY + 24;
-        const int cardGap = (84 + stui::kLandStage - y0 - stui::kLandCardH * 4) / 3;
+        const int voicesY = 84 + 2 * (stui::kRowH + stui::kGutter);   // 192
+        const int cw = (rw - 12) / 2;                                  // 379
         for (int i = 0; i < st::kMaxVoices; ++i)
         {
-            const int local = i % st::kVoicePage;
-            cards[(size_t) i]->setBounds (rx,
-                                          y0 + local * (stui::kLandCardH + cardGap),
-                                          rw, stui::kLandCardH);
+            const int local = i % perPage();
+            cards[(size_t) i]->setBounds (rx + (local % 2) * (cw + 12),
+                                          voicesY + 59 + (local / 2) * (stui::kLandCardH + stui::kLandCardGap),
+                                          cw, stui::kLandCardH);
         }
     }
 }

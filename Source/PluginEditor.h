@@ -290,12 +290,14 @@ namespace stui
     constexpr int kLandW      = 1600;
     constexpr int kLandH      = 800;
     constexpr int kLandStage  = 700;
-    constexpr int kLandRightX = 840;
-    constexpr int kLandRightW = 730;
-    //  Four cards + three gaps end at y=784, the same line as the 700 pt
+    constexpr int kLandStageX = 58;     // left inset: 28 pt margin + 28 pt to the divider
+    constexpr int kLandRightX = 800;
+    constexpr int kLandRightW = 770;
+    //  Three rows of cards + two gaps end at y=784, the same line as the 700 pt
     //  stage bottom (84 + 700) -- the two columns share one bottom edge.
-    constexpr int kLandCardH  = 124;
-    constexpr int kLandCardGap = 14;
+    //  2 columns x 3 rows = 6 voices, matching portrait.
+    constexpr int kLandCardH  = 167;
+    constexpr int kLandCardGap = 16;
 }
 
 //==============================================================================
@@ -649,6 +651,7 @@ private:
     void refreshAll();
     void rebuildPager();
     void setPage (int p);
+    int  perPage() const;               // 6 in both layouts: portrait 3x2, landscape 2x3
     void buildMidiMenu (juce::StringArray& items, juce::StringArray& ids, int& selected) const;
     int  contentBottom() const;
     void layoutPortrait();
