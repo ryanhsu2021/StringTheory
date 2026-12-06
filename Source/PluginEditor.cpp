@@ -1669,9 +1669,11 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
         return juce::String (p[(size_t) i].family);
     };
 
-    //  Zoom presets. "100%" restores the native canvas; the smaller steps let
-    //  a tall portrait sheet fit a short DAW window without dragging.
-    zoomBox.setItems ({ "100%", "50%", "40%", "30%", "20%", "10%" }, {}, 0);
+    //  Zoom presets mirror the PC build: 75%-125% in 5% steps, with 100%
+    //  restoring the native canvas. Arbitrary ratios (including the very small
+    //  ones that suit a short DAW window) are still reachable by edge-dragging.
+    zoomBox.setItems ({ "75%", "80%", "85%", "90%", "95%", "100%",
+                        "105%", "110%", "115%", "120%", "125%" }, {}, 5);
 
     // RETUNE: re-deal the six chord tones across the strings. EVERY decides how
     // often the deal is repeated -- HOLD means only on the button.
@@ -1757,9 +1759,10 @@ StringTheoryEditor::StringTheoryEditor (StringTheoryModel& p)
     zoomBox.onChange = [this]
     {
         //  Percentages are measured against the native canvas, not the current
-        //  window, so picking 30% always lands on the same size.
-        static const double steps[] = { 1.0, 0.5, 0.4, 0.3, 0.2, 0.1 };
-        const int i = juce::jlimit (0, 5, zoomBox.getSelectedIndex());
+        //  window, so picking 75% always lands on the same size.
+        static const double steps[] = { 0.75, 0.80, 0.85, 0.90, 0.95,
+                                        1.00, 1.05, 1.10, 1.15, 1.20, 1.25 };
+        const int i = juce::jlimit (0, 10, zoomBox.getSelectedIndex());
         const int designW = landscape ? stui::kLandW : 800;
         const int designH = landscape ? stui::kLandH + stui::kTopShift + stui::kLandBottomAdj
                                       : contentBottom() + stui::kTopShift;
